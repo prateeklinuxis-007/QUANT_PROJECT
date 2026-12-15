@@ -1,0 +1,884 @@
+import 'dotenv/config';
+import express from 'express';
+import fs from 'fs';
+import path from 'path';
+import { createServer as createViteServer } from 'vite';
+import {
+  executeDeterministicQuantTool,
+  runAutonomousAiDataScraper,
+  runQuantAssistantQuery,
+} from './backend/agents/assistant.ts';
+import {
+  ensureSeededDataOnBoot,
+  getMcpToolManifest,
+  getN8nWorkflowBlueprint,
+  getWorkflowLogs,
+  recomputeSymbolAnalytics,
+  runFullResearchPipeline,
+} from './backend/agents/pipeline.ts';
+import {
+  generateDeterministicAlerts,
+  getSettings,
+  getStoredAlerts,
+  saveSettings,
+  seedDefaultWatchlists,
+} from './backend/alerts/alertEngine.ts';
+import {
+  addAndIngestCustomSymbol,
+  fetchGoogleNewsRss,
+  getActiveUniverse,
+  getStoredObservations,
+  ingestNseBhavcopyCsv,
+  ingestUniverseFromYahoo,
+  removeCustomSecurity,
+  runDataValidationAudit,
+  scrapePermittedWebUrl,
+  searchYahooNseEquities,
+  seedSecuritiesMetadata,
+  upsertManualObservationRows,
+} from './backend/data/adapters.ts';
+import { db, initDatabase } from './backend/database/db.ts';
+import {
+  computeLiquidityIndicatorsForSymbol,
+  getAllLatestIndicators,
+  getBenchmarkReturnsMap,
+  getStoredIndicators,
+  LIQUIDITY_METHODOLOGY,
+} from './backend/liquidity/engine.ts';
+import {
+  getAllEvaluations,
+  getLatestPredictionsBySymbol,
+  getPredictions,
+  trainAndEvaluatePredictionEngine,
+} from './backend/prediction/mlEngine.ts';
+import { getStoredRegimes } from './backend/regimes/hmm.ts';
+import {
+  compareEmpiricalVsGbm,
+  runMonteCarloScenario,
+  simulateBrownianMotion,
+  simulateGbmAndIto,
+  simulateGeneralSde,
+} from './backend/stochastic/simulator.ts';
+import { ForecastHorizon, ModelFamily } from './backend/types.ts';
+import {
+  computeVolatilitySurface,
+  evaluateCustomGarchPath,
+  forecastGarchTermStructure,
+  getStoredGarch,
+} from './backend/volatility/garch.ts';
+
+initDatabase();
+seedSecuritiesMetadata();
+seedDefaultWatchlists();
+
+let bootState: { ready: boolean; running: boolean; message: string; error: string | null } = {
+  ready: false,
+  running: true,
+  message: 'Initializing NSE market data & quantitative models...',
+  error: null,
+};
+
+ensureSeededDataOnBoot()
+  .then(() => {
+    bootState = { ready: true, running: false, message: 'Ready', error: null };
+  })
+  .catch((err) => {
+    bootState = {
+      ready: false,
+      running: false,
+      message: 'Initialization failed',
+      error: err?.message ?? String(err),
+    };
+  });
+
+const app = express();
+app.use(express.json({ limit: '12mb' }));
+
+// ---------- System Status ----------
+app.get('/api/status', (_req, res) => {
+  const latestRun = db
+    .prepare(`SELECT * FROM data_runs ORDER BY completed_at DESC LIMIT 1`)
+    .get() as any;
+  const obsCount = (db.prepare(`SELECT COUNT(*) as c FROM observations`).get() as { c: number }).c;
+  const latestDateRow = db
+    .prepare(`SELECT MAX(date) as d FROM observations WHERE symbol != '^NSEI'`)
+    .get() as { d: string | null };
+
+  const activeUniverse = getActiveUniverse();
+  res.json({
+    ...bootState,
+    obsCount,
+    latestMarketDate: latestDateRow?.d ?? null,
+    latestDataRun: latestRun
+      ? {
+          ...latestRun,
+          warnings: JSON.parse(latestRun.warnings_json || '[]'),
+        }
+      : null,
+    universeCount: activeUniverse.filter((s) => !s.isBenchmark).length,
+    universe: activeUniverse,
+  });
+});
+
+// ---------- Dynamic Universe Discovery & Management ----------
+app.get('/api/universe/search', async (req, res) => {
+  try {
+    const q = String(req.query.q || '').trim();
+    const matches = await searchYahooNseEquities(q);
+    res.json({ query: q, matches });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message ?? 'Search failed' });
+  }
+});
+
+app.post('/api/universe/add', async (req, res) => {
+  try {
+    const { symbol, yahooSymbol, companyName, sector, range } = req.body ?? {};
+    if (!symbol || typeof symbol !== 'string') {
+      return res.status(400).json({ error: 'symbol is required' });
+    }
+    const added = await addAndIngestCustomSymbol({
+      symbol,
+      yahooSymbol,
+      companyName,
+      sector,
+      range: range === '5y' ? '5y' : range === '1y' ? '1y' : '2y',
+    });
+    recomputeSymbolAnalytics(added.meta.symbol);
+    generateDeterministicAlerts();
+    res.json({ ok: true, ...added });
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message ?? 'Failed to add NSE symbol' });
+  }
+});
+
+app.delete('/api/universe/:symbol', (req, res) => {
+  try {
+    const sym = req.params.symbol.toUpperCase();
+    removeCustomSecurity(sym);
+    res.json({ ok: true, removed: sym });
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message ?? 'Failed to remove symbol' });
+  }
+});
+
+// ---------- 1. Market Overview ----------
+app.get('/api/overview', (req, res) => {
+  const settings = getSettings();
+  const latestAll = getAllLatestIndicators();
+  const shortLatest = getLatestPredictionsBySymbol('short', settings.activeModelFamily);
+  const medLatest = getLatestPredictionsBySymbol('medium', settings.activeModelFamily);
+  const alerts = getStoredAlerts();
+  const benchInds = getStoredIndicators('^NSEI');
+  const benchGarch = getStoredGarch('^NSEI');
+
+  // Market-wide historical aggregate liquidity & vol series
+  const activeUniverse = getActiveUniverse();
+  const metaMap = new Map(activeUniverse.map((s) => [s.symbol, s]));
+  const allEquities = activeUniverse.filter((s) => !s.isBenchmark);
+  const byDate = new Map<
+    string,
+    { scores: number[]; rvs: number[]; garchs: number[]; volumes: number[]; turnovers: number[] }
+  >();
+  const sparklineBySym = new Map<string, number[]>();
+
+  for (const sec of allEquities) {
+    const inds = getStoredIndicators(sec.symbol);
+    sparklineBySym.set(
+      sec.symbol,
+      inds.slice(-22).map((d) => Number(d.close.toFixed(2)))
+    );
+    for (const d of inds) {
+      if (!byDate.has(d.date)) {
+        byDate.set(d.date, { scores: [], rvs: [], garchs: [], volumes: [], turnovers: [] });
+      }
+      const bucket = byDate.get(d.date)!;
+      bucket.scores.push(d.liquidityScore);
+      if (d.realisedVol20 != null) bucket.rvs.push(d.realisedVol20);
+      if (d.garchVol != null) bucket.garchs.push(d.garchVol);
+      bucket.volumes.push(d.volume);
+      bucket.turnovers.push(d.turnover);
+    }
+  }
+
+  const benchMap = new Map(benchInds.map((b) => [b.date, b]));
+  const benchGarchMap = new Map(
+    (benchGarch?.dates ?? []).map((dt, idx) => [dt, benchGarch!.condVolAnnual[idx]])
+  );
+
+  const dates = Array.from(byDate.keys()).sort();
+  const marketHistory = dates.map((date) => {
+    const b = byDate.get(date)!;
+    const avgScore = b.scores.reduce((s, v) => s + v, 0) / Math.max(b.scores.length, 1);
+    const avgRv = b.rvs.length ? b.rvs.reduce((s, v) => s + v, 0) / b.rvs.length : null;
+    const avgGarch = b.garchs.length ? b.garchs.reduce((s, v) => s + v, 0) / b.garchs.length : null;
+    const totalVol = b.volumes.reduce((s, v) => s + v, 0);
+    const totalTurnCr = b.turnovers.reduce((s, v) => s + v, 0) / 1e7;
+    return {
+      date,
+      avgLiquidityScore: Number(avgScore.toFixed(2)),
+      avgRealisedVolPct: avgRv != null ? Number((avgRv * 100).toFixed(2)) : null,
+      avgGarchVolPct: avgGarch != null ? Number((avgGarch * 100).toFixed(2)) : null,
+      benchmarkVolPct:
+        benchMap.get(date)?.realisedVol20 != null
+          ? Number((benchMap.get(date)!.realisedVol20! * 100).toFixed(2))
+          : null,
+      benchmarkGarchPct:
+        benchGarchMap.get(date) != null ? Number((benchGarchMap.get(date)! * 100).toFixed(2)) : null,
+      totalVolume: totalVol,
+      totalTurnoverCr: Number(totalTurnCr.toFixed(1)),
+    };
+  });
+
+  const avgMarketScore =
+    latestAll.reduce((s, d) => s + d.liquidityScore, 0) / Math.max(latestAll.length, 1);
+  const deteriorating = latestAll
+    .filter((d) => d.liquidityScore >= 50)
+    .sort((a, b) => b.liquidityScore - a.liquidityScore);
+  const abnormalCount = latestAll.filter(
+    (d) => d.anomalyScore >= 0.56 || Math.abs(d.amihudZ ?? 0) >= 1.8 || Math.abs(d.abnormalVolumeZ ?? 0) >= 2.0
+  ).length;
+  const avgMarketVol =
+    latestAll.reduce((s, d) => s + (d.realisedVol20 ?? 0), 0) / Math.max(latestAll.length, 1);
+  const avgShortStress =
+    shortLatest.reduce((s, p) => s + p.prob, 0) / Math.max(shortLatest.length, 1);
+  const avgMedStress =
+    medLatest.reduce((s, p) => s + p.prob, 0) / Math.max(medLatest.length, 1);
+
+  const rankedDeteriorating = [...latestAll]
+    .sort((a, b) => b.liquidityScore - a.liquidityScore)
+    .slice(0, 12);
+
+  res.json({
+    summary: {
+      latestDate: marketHistory[marketHistory.length - 1]?.date ?? null,
+      marketLiquidityScore: Number(avgMarketScore.toFixed(1)),
+      securitiesAnalysed: latestAll.length,
+      deterioratingCount: deteriorating.length,
+      abnormalObservationsCount: abnormalCount,
+      marketVolatilityPct: Number((avgMarketVol * 100).toFixed(2)),
+      shortTermStressAvgPct: Number((avgShortStress * 100).toFixed(1)),
+      mediumTermStressAvgPct: Number((avgMedStress * 100).toFixed(1)),
+    },
+    marketHistory,
+    heatmapRows: latestAll.map((d) => {
+      const m = metaMap.get(d.symbol);
+      return {
+        symbol: d.symbol,
+        companyName: m?.companyName ?? d.symbol,
+        sector: m?.sector ?? 'NSE Equity',
+        close: d.close,
+        dayReturnPct: d.simpleReturn != null ? Number((d.simpleReturn * 100).toFixed(2)) : 0,
+        turnoverCr: Number((d.turnover / 1e7).toFixed(2)),
+        sparklineCloses: sparklineBySym.get(d.symbol) ?? [d.close],
+        relVolume20: d.relVolume20 != null ? Number(d.relVolume20.toFixed(2)) : null,
+        turnoverChgPct: d.turnoverChange20 != null ? Number((d.turnoverChange20 * 100).toFixed(1)) : null,
+        amihudZ: d.amihudZ != null ? Number(d.amihudZ.toFixed(2)) : null,
+        deliveryPct: d.deliveryPct,
+        realisedVolPct: d.realisedVol20 != null ? Number((d.realisedVol20 * 100).toFixed(1)) : null,
+        garchVolPct: d.garchVol != null ? Number((d.garchVol * 100).toFixed(1)) : null,
+        liquidityScore: d.liquidityScore,
+        liquidityCategory: d.liquidityCategory,
+        anomalyScore: d.anomalyScore,
+      };
+    }),
+    rankedDeteriorating,
+    alerts: alerts.slice(0, 20),
+  });
+});
+
+// ---------- 2. Liquidity Desk ----------
+app.get('/api/liquidity/universe', (_req, res) => {
+  const latestAll = getAllLatestIndicators();
+  const metaMap = new Map(getActiveUniverse().map((m) => [m.symbol, m]));
+  res.json({
+    methodology: LIQUIDITY_METHODOLOGY,
+    securities: latestAll.map((ind) => ({
+      ...ind,
+      companyName: metaMap.get(ind.symbol)?.companyName ?? ind.symbol,
+      sector: metaMap.get(ind.symbol)?.sector ?? 'Unknown',
+    })),
+  });
+});
+
+app.post('/api/liquidity/:symbol/custom', (req, res) => {
+  try {
+    const symbol = req.params.symbol.toUpperCase();
+    const obs = getStoredObservations(symbol);
+    if (obs.length === 0) return res.status(404).json({ error: `No observations for ${symbol}` });
+    const benchMap = getBenchmarkReturnsMap();
+    const g = getStoredGarch(symbol);
+    const gMap = new Map<string, number>();
+    g?.dates.forEach((d, i) => gMap.set(d, g.condVolAnnual[i]));
+    const { weights, baselineDays, lookbackDays } = req.body ?? {};
+    const customInds = computeLiquidityIndicatorsForSymbol(symbol, obs, benchMap, gMap, {
+      weights,
+      baselineDays,
+      lookbackDays,
+    });
+    res.json({
+      symbol,
+      latest: customInds[customInds.length - 1] ?? null,
+      recentSeries: customInds.slice(-90),
+    });
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message ?? 'Custom liquidity calculation failed' });
+  }
+});
+
+// ---------- 3. Individual Stock Research ----------
+app.get('/api/stock/:symbol', (req, res) => {
+  const symbol = req.params.symbol.toUpperCase();
+  const meta = getActiveUniverse().find((s) => s.symbol === symbol);
+  if (!meta) return res.status(404).json({ error: `Unknown NSE symbol: ${symbol}` });
+
+  const observations = getStoredObservations(symbol);
+  const indicators = getStoredIndicators(symbol);
+  const garch = getStoredGarch(symbol);
+  const regimes = getStoredRegimes(symbol);
+  const shortPreds = getPredictions({ horizon: 'short', modelName: 'gbdt_xgboost', symbol, limit: 120 });
+  const medPreds = getPredictions({ horizon: 'medium', modelName: 'gbdt_xgboost', symbol, limit: 120 });
+
+  res.json({
+    meta,
+    observations,
+    indicators,
+    garchSummary: garch
+      ? {
+          omega: garch.omega,
+          alpha: garch.alpha,
+          beta: garch.beta,
+          persistence: garch.persistence,
+          converged: garch.converged,
+          latestCondVol: garch.condVolAnnual[garch.condVolAnnual.length - 1] ?? null,
+        }
+      : null,
+    currentRegime: regimes
+      ? regimes.stateStats[regimes.states[regimes.states.length - 1]] ?? null
+      : null,
+    latestShortPred: shortPreds[shortPreds.length - 1] ?? null,
+    latestMediumPred: medPreds[medPreds.length - 1] ?? null,
+  });
+});
+
+// ---------- 4. Volatility Lab ----------
+app.get('/api/volatility/:symbol', (req, res) => {
+  const symbol = req.params.symbol.toUpperCase();
+  const garch = getStoredGarch(symbol);
+  const benchGarch = getStoredGarch('^NSEI');
+  const inds = getStoredIndicators(symbol);
+  const benchInds = getStoredIndicators('^NSEI');
+  if (!garch) return res.status(404).json({ error: `No GARCH model for ${symbol}` });
+
+  const termStructure = forecastGarchTermStructure(garch, [5, 10, 20, 30, 60, 90]);
+  const surface = computeVolatilitySurface(symbol);
+
+  const rets = garch.returns;
+  const n = rets.length;
+  const meanR = rets.reduce((a, b) => a + b, 0) / Math.max(n, 1);
+  const stdR = Math.sqrt(rets.reduce((s, r) => s + (r - meanR) ** 2, 0) / Math.max(n - 1, 1));
+  const skew = stdR > 0 ? rets.reduce((s, r) => s + ((r - meanR) / stdR) ** 3, 0) / n : 0;
+  const excessKurt = stdR > 0 ? rets.reduce((s, r) => s + ((r - meanR) / stdR) ** 4, 0) / n - 3 : 0;
+
+  // Standardised residuals Q-Q against N(0,1)
+  const sortedZ = [...garch.stdResiduals].sort((a, b) => a - b);
+  const invNormApprox = (p: number) => {
+    // Acklam rational approximation
+    const a = [-39.69683028665376, 220.9460984245205, -275.9285104469687, 138.357751867269, -30.66479806614716, 2.506628277459239];
+    const b = [-54.47609879822406, 161.5858368580409, -155.6989798598866, 66.80131188771972, -13.28068155288572];
+    const c = [-0.007784894002430293, -0.3223964580411365, -2.400758277161838, -2.549732539343734, 4.374664141464968, 2.938163982698783];
+    const d = [0.007784695709041462, 0.3224671290700398, 2.445134137142996, 3.754408661907416];
+    const pLow = 0.02425;
+    if (p < pLow) {
+      const q = Math.sqrt(-2 * Math.log(p));
+      return (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1);
+    }
+    if (p > 1 - pLow) {
+      const q = Math.sqrt(-2 * Math.log(1 - p));
+      return -(((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1);
+    }
+    const q = p - 0.5;
+    const r = q * q;
+    return ((((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q) / (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1);
+  };
+
+  const qqResiduals = Array.from({ length: 45 }, (_, i) => {
+    const q = (i + 0.5) / 45;
+    const idx = Math.min(sortedZ.length - 1, Math.floor(q * sortedZ.length));
+    return {
+      theoretical: Number(invNormApprox(q).toFixed(3)),
+      empirical: Number((sortedZ[idx] ?? 0).toFixed(3)),
+    };
+  });
+
+  // Realised vol windows for term structure comparison
+  const latestInd = inds[inds.length - 1];
+  const benchVolMap = new Map(benchInds.map((b) => [b.date, b.realisedVol20]));
+
+  res.json({
+    garch,
+    termStructure,
+    realisedTermWindows: [
+      { horizon: 5, realisedVolAnnual: latestInd?.realisedVol5 ?? null },
+      { horizon: 10, realisedVolAnnual: latestInd?.realisedVol10 ?? null },
+      { horizon: 20, realisedVolAnnual: latestInd?.realisedVol20 ?? null },
+      { horizon: 60, realisedVolAnnual: latestInd?.realisedVol60 ?? null },
+    ],
+    surface,
+    distributionStats: {
+      skewness: Number(skew.toFixed(3)),
+      excessKurtosis: Number(excessKurt.toFixed(3)),
+      minReturnPct: Number((Math.min(...rets) * 100).toFixed(2)),
+      maxReturnPct: Number((Math.max(...rets) * 100).toFixed(2)),
+      annualVolPct: Number((stdR * Math.sqrt(252) * 100).toFixed(2)),
+    },
+    qqResiduals,
+    series: inds.map((d) => ({
+      date: d.date,
+      realisedVol20Pct: d.realisedVol20 != null ? Number((d.realisedVol20 * 100).toFixed(2)) : null,
+      garchVolPct: d.garchVol != null ? Number((d.garchVol * 100).toFixed(2)) : null,
+      benchmarkVolPct: benchVolMap.get(d.date) != null ? Number((benchVolMap.get(d.date)! * 100).toFixed(2)) : null,
+      returnPct: d.logReturn != null ? Number((d.logReturn * 100).toFixed(3)) : null,
+    })),
+    benchmarkCondVolLatest: benchGarch?.condVolAnnual[benchGarch.condVolAnnual.length - 1] ?? null,
+  });
+});
+
+app.post('/api/volatility/:symbol/custom-garch', (req, res) => {
+  try {
+    const symbol = req.params.symbol.toUpperCase();
+    const { omega, alpha, beta, windowObs } = req.body ?? {};
+    const result = evaluateCustomGarchPath({
+      symbol,
+      omega: Number(omega ?? 0.00001),
+      alpha: Number(alpha ?? 0.08),
+      beta: Number(beta ?? 0.87),
+      windowObs: windowObs ? Number(windowObs) : undefined,
+    });
+    res.json(result);
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message ?? 'Custom GARCH evaluation failed' });
+  }
+});
+
+// ---------- 5 & 8. Stochastic Lab & Monte Carlo Lab ----------
+app.post('/api/stochastic/brownian', (req, res) => {
+  res.json(simulateBrownianMotion(req.body));
+});
+
+app.post('/api/stochastic/sde', (req, res) => {
+  res.json(simulateGeneralSde(req.body));
+});
+
+app.post('/api/stochastic/gbm', (req, res) => {
+  res.json(simulateGbmAndIto(req.body));
+});
+
+app.get('/api/stochastic/empirical/:symbol', (req, res) => {
+  const data = compareEmpiricalVsGbm(req.params.symbol.toUpperCase());
+  if (!data) return res.status(404).json({ error: 'Insufficient data for empirical comparison' });
+  res.json(data);
+});
+
+app.post('/api/montecarlo/run', (req, res) => {
+  res.json(runMonteCarloScenario(req.body));
+});
+
+// ---------- 7. Market Regimes (HMM) ----------
+app.get('/api/regimes/:symbol', (req, res) => {
+  const symbol = req.params.symbol.toUpperCase();
+  const reg = getStoredRegimes(symbol);
+  if (!reg) return res.status(404).json({ error: `No HMM regime data for ${symbol}` });
+  const evals = getAllEvaluations('test').filter((e) => e.modelName === 'gbdt_xgboost' && e.featureSet === 'combined');
+  res.json({
+    ...reg,
+    regimeWisePredictionPerf: evals,
+  });
+});
+
+// ---------- 6. Liquidity Forecast ----------
+app.get('/api/forecast', (req, res) => {
+  const horizon = (req.query.horizon === 'medium' ? 'medium' : 'short') as ForecastHorizon;
+  const modelName = (req.query.model as ModelFamily) || 'gbdt_xgboost';
+  const symbol = String(req.query.symbol || 'RELIANCE').toUpperCase();
+
+  const crossStock = getLatestPredictionsBySymbol(horizon, modelName);
+  const symbolTimeline = getPredictions({ horizon, modelName, symbol, limit: 180 });
+  const allEvals = getAllEvaluations('test');
+  const evaluation =
+    allEvals.find((e) => e.horizon === horizon && e.modelName === modelName && e.featureSet === 'combined') ?? null;
+
+  res.json({
+    horizon,
+    modelName,
+    symbol,
+    latestPrediction: symbolTimeline[symbolTimeline.length - 1] ?? null,
+    symbolTimeline,
+    crossStock,
+    evaluation,
+  });
+});
+
+// ---------- 9 & 10. Quantitative Research & Model Evaluation ----------
+app.get('/api/evaluation', (req, res) => {
+  const split = req.query.split === 'validation' ? 'validation' : 'test';
+  const evals = getAllEvaluations(split);
+  res.json({
+    split,
+    evaluations: evals,
+  });
+});
+
+// ---------- 11. Cross-Stock Quantitative Analysis ----------
+app.get('/api/crossstock', (req, res) => {
+  const symbolsParam = String(req.query.symbols || 'RELIANCE,TCS,INFY,HDFCBANK,ICICIBANK,SBIN,LT,ADANIENT');
+  const activeUniverse = getActiveUniverse();
+  const symbols = symbolsParam
+    .split(',')
+    .map((s) => s.trim().toUpperCase())
+    .filter((s) => activeUniverse.some((u) => u.symbol === s && !u.isBenchmark));
+
+  const metricKey = String(req.query.metric || 'liquidityScore');
+  const seriesBySym: Record<string, Array<{ date: string; value: number }>> = {};
+  const latestMap = new Map(getAllLatestIndicators().map((i) => [i.symbol, i]));
+  const shortPredMap = new Map(getLatestPredictionsBySymbol('short', 'gbdt_xgboost').map((p) => [p.symbol, p.prob]));
+  const medPredMap = new Map(getLatestPredictionsBySymbol('medium', 'gbdt_xgboost').map((p) => [p.symbol, p.prob]));
+
+  const dateValMap = new Map<string, Map<string, number>>();
+  for (const sym of symbols) {
+    const inds = getStoredIndicators(sym).slice(-120);
+    seriesBySym[sym] = [];
+    for (const d of inds) {
+      let val = d.liquidityScore;
+      if (metricKey === 'amihud') val = d.amihud ?? 0;
+      else if (metricKey === 'realisedVol20') val = (d.realisedVol20 ?? 0) * 100;
+      else if (metricKey === 'relVolume20') val = d.relVolume20 ?? 1;
+      else if (metricKey === 'logReturn') val = (d.logReturn ?? 0) * 100;
+      seriesBySym[sym].push({ date: d.date, value: Number(val.toFixed(4)) });
+      if (!dateValMap.has(d.date)) dateValMap.set(d.date, new Map());
+      dateValMap.get(d.date)!.set(sym, val);
+    }
+  }
+
+  // Pairwise Pearson correlation matrix
+  const corrMatrix: number[][] = symbols.map(() => symbols.map(() => 1));
+  const commonDates = Array.from(dateValMap.entries())
+    .filter(([, m]) => symbols.every((s) => m.has(s)))
+    .map(([dt]) => dt)
+    .sort();
+
+  for (let i = 0; i < symbols.length; i++) {
+    for (let j = i + 1; j < symbols.length; j++) {
+      const xs = commonDates.map((dt) => dateValMap.get(dt)!.get(symbols[i])!);
+      const ys = commonDates.map((dt) => dateValMap.get(dt)!.get(symbols[j])!);
+      const mx = xs.reduce((a, b) => a + b, 0) / Math.max(xs.length, 1);
+      const my = ys.reduce((a, b) => a + b, 0) / Math.max(ys.length, 1);
+      const num = xs.reduce((s, x, k) => s + (x - mx) * (ys[k] - my), 0);
+      const den = Math.sqrt(
+        xs.reduce((s, x) => s + (x - mx) ** 2, 0) * ys.reduce((s, y) => s + (y - my) ** 2, 0)
+      );
+      const r = den > 1e-12 ? Number((num / den).toFixed(3)) : 0;
+      corrMatrix[i][j] = r;
+      corrMatrix[j][i] = r;
+    }
+  }
+
+  const allLatest = getAllLatestIndicators().map((d) => ({
+    symbol: d.symbol,
+    close: d.close,
+    liquidityScore: d.liquidityScore,
+    liquidityCategory: d.liquidityCategory,
+    realisedVol20Pct: d.realisedVol20 != null ? Number((d.realisedVol20 * 100).toFixed(2)) : 0,
+    garchVolPct: d.garchVol != null ? Number((d.garchVol * 100).toFixed(2)) : 0,
+    amihud: d.amihud ?? 0,
+    relVolume20: d.relVolume20 ?? 1,
+    turnoverCr: Number((d.turnover / 1e7).toFixed(2)),
+    deliveryPct: d.deliveryPct,
+    shortStressProb: shortPredMap.get(d.symbol) ?? null,
+    mediumStressProb: medPredMap.get(d.symbol) ?? null,
+  }));
+
+  res.json({
+    symbols,
+    metricKey,
+    seriesBySym,
+    corrMatrix,
+    universeComparison: allLatest,
+    selectedLatest: symbols.map((s) => latestMap.get(s)).filter(Boolean),
+  });
+});
+
+// ---------- 12. Watchlist ----------
+app.get('/api/watchlists', (_req, res) => {
+  const rows = db.prepare(`SELECT * FROM watchlists ORDER BY created_at ASC`).all() as any[];
+  const latestMap = new Map(getAllLatestIndicators().map((d) => [d.symbol, d]));
+  const shortMap = new Map(getLatestPredictionsBySymbol('short').map((p) => [p.symbol, p]));
+  const medMap = new Map(getLatestPredictionsBySymbol('medium').map((p) => [p.symbol, p]));
+
+  res.json(
+    rows.map((r) => {
+      const syms: string[] = JSON.parse(r.symbols_json);
+      return {
+        id: r.id,
+        name: r.name,
+        description: r.description,
+        symbols: syms,
+        createdAt: r.created_at,
+        items: syms.map((sym) => ({
+          symbol: sym,
+          indicator: latestMap.get(sym) ?? null,
+          shortPred: shortMap.get(sym) ?? null,
+          mediumPred: medMap.get(sym) ?? null,
+        })),
+      };
+    })
+  );
+});
+
+app.post('/api/watchlists', (req, res) => {
+  const { name, description, symbols } = req.body;
+  if (!name) return res.status(400).json({ error: 'Watchlist name required' });
+  const id = `wl_${Date.now()}`;
+  db.prepare(`INSERT INTO watchlists (id, name, description, symbols_json, created_at) VALUES (?, ?, ?, ?, ?)`).run(
+    id,
+    String(name),
+    String(description || ''),
+    JSON.stringify(Array.isArray(symbols) ? symbols : ['RELIANCE', 'TCS']),
+    new Date().toISOString()
+  );
+  res.json({ id });
+});
+
+app.put('/api/watchlists/:id', (req, res) => {
+  const { symbols } = req.body;
+  db.prepare(`UPDATE watchlists SET symbols_json = ? WHERE id = ?`).run(
+    JSON.stringify(symbols ?? []),
+    req.params.id
+  );
+  res.json({ ok: true });
+});
+
+app.delete('/api/watchlists/:id', (req, res) => {
+  db.prepare(`DELETE FROM watchlists WHERE id = ?`).run(req.params.id);
+  res.json({ ok: true });
+});
+
+// ---------- 13. Alerts ----------
+app.get('/api/alerts', (_req, res) => {
+  res.json(getStoredAlerts());
+});
+
+app.post('/api/alerts/:id/ack', (req, res) => {
+  db.prepare(`UPDATE alerts SET acknowledged = 1 WHERE id = ?`).run(req.params.id);
+  res.json({ ok: true });
+});
+
+app.post('/api/alerts/recompute', (_req, res) => {
+  res.json(generateDeterministicAlerts());
+});
+
+// ---------- 14. AI Quantitative Research Assistant ----------
+app.post('/api/assistant/query', async (req, res) => {
+  const { question, activeSymbol } = req.body;
+  if (!question || typeof question !== 'string') {
+    return res.status(400).json({ error: 'Question text is required.' });
+  }
+  try {
+    const result = await runQuantAssistantQuery({ question, activeSymbol });
+    res.json(result);
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message ?? 'Gemini assistant call failed.' });
+  }
+});
+
+// ---------- 15. Data Centre ----------
+app.get('/api/data/status', (_req, res) => {
+  const audit = runDataValidationAudit();
+  const runs = db.prepare(`SELECT * FROM data_runs ORDER BY started_at DESC LIMIT 20`).all() as any[];
+  res.json({
+    audit,
+    runs: runs.map((r) => ({ ...r, warnings: JSON.parse(r.warnings_json || '[]') })),
+    sourceCapabilities: [
+      {
+        provider: 'Yahoo Finance NSE (.NS) EOD Adapter',
+        status: 'Active',
+        fieldsProvided: 'Open, High, Low, Close, Adjusted Close, Volume, IST Trading Date',
+        fieldsUnavailable: 'Exact Exchange Turnover (estimated as Close x Volume), Number of Trades, Delivery Qty, Delivery %, Order Book Depth',
+        terms: 'Delayed / End-of-Day market data for research workstation use.',
+      },
+      {
+        provider: 'NSE Official Bhavcopy & Sec-wise Delivery CSV Adapter',
+        status: 'Upload Ready',
+        fieldsProvided: 'Exact Turnover (INR Lacs), Number of Trades, Delivery Quantity, Delivery %, EQ Series OHLC',
+        fieldsUnavailable: 'Intraday ticks, Limit Order Book depth (NSE direct API blocks automated server traffic with Akamai WAF 403)',
+        terms: 'Permitted user-supplied historical CSV files from official NSE archives.',
+      },
+    ],
+  });
+});
+
+app.post('/api/data/ingest', async (req, res) => {
+  try {
+    const range = req.body?.range === '5y' ? '5y' : req.body?.range === '1y' ? '1y' : '2y';
+    const run = await ingestUniverseFromYahoo(range);
+    const wf = await runFullResearchPipeline('manual', false);
+    res.json({ run, workflow: wf });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message ?? 'Data ingestion failed' });
+  }
+});
+
+app.post('/api/data/upload-bhavcopy', async (req, res) => {
+  try {
+    const { csvText } = req.body;
+    if (!csvText || typeof csvText !== 'string') {
+      return res.status(400).json({ error: 'csvText string is required' });
+    }
+    const result = ingestNseBhavcopyCsv(csvText, true);
+    const wf = await runFullResearchPipeline('manual', false);
+    res.json({ result, workflow: wf });
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message ?? 'CSV parsing failed' });
+  }
+});
+
+app.post('/api/data/manual', (req, res) => {
+  try {
+    const { symbol, companyName, sector, rows } = req.body ?? {};
+    if (!symbol || !Array.isArray(rows) || rows.length === 0) {
+      return res.status(400).json({ error: 'symbol and non-empty rows array required' });
+    }
+    const result = upsertManualObservationRows({ symbol, companyName, sector, rows });
+    recomputeSymbolAnalytics(result.symbol);
+    generateDeterministicAlerts();
+    res.json({ ok: true, ...result });
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message ?? 'Manual entry failed' });
+  }
+});
+
+app.post('/api/data/scrape-url', async (req, res) => {
+  try {
+    const { url, autoIngestCsv } = req.body ?? {};
+    if (!url || typeof url !== 'string') return res.status(400).json({ error: 'url is required' });
+    const scraped = await scrapePermittedWebUrl(url);
+    let ingested: any = null;
+    if (scraped.csvDetected && autoIngestCsv) {
+      ingested = ingestNseBhavcopyCsv(scraped.excerptText, true);
+      for (const s of ingested.symbolsAffected) recomputeSymbolAnalytics(s);
+      generateDeterministicAlerts();
+    }
+    res.json({ ...scraped, ingested });
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message ?? 'URL scrape failed' });
+  }
+});
+
+app.post('/api/data/ai-acquire', async (req, res) => {
+  try {
+    const { instruction, activeSymbol } = req.body ?? {};
+    if (!instruction || typeof instruction !== 'string') {
+      return res.status(400).json({ error: 'instruction string is required' });
+    }
+    const result = await runAutonomousAiDataScraper({ instruction, activeSymbol });
+    res.json(result);
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message ?? 'AI autonomous acquisition failed' });
+  }
+});
+
+app.get('/api/news/:symbol', async (req, res) => {
+  try {
+    const sym = req.params.symbol.toUpperCase();
+    const items = await fetchGoogleNewsRss(sym === '^NSEI' ? 'NIFTY 50 NSE' : sym);
+    res.json({ symbol: sym, items });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message ?? 'News RSS fetch failed' });
+  }
+});
+
+// ---------- 16. Agent Workflow Centre (LangGraph Roles + n8n + MCP) ----------
+app.get('/api/workflows', (_req, res) => {
+  const appUrl = process.env.APP_URL || 'http://localhost:3000';
+  res.json({
+    logs: getWorkflowLogs(),
+    n8nBlueprint: getN8nWorkflowBlueprint(appUrl),
+    mcpManifest: getMcpToolManifest(),
+  });
+});
+
+app.post('/api/workflows/run', async (req, res) => {
+  try {
+    const triggerType = req.body?.triggerType || 'manual';
+    const fetchMarketData = Boolean(req.body?.fetchMarketData);
+    const wf = await runFullResearchPipeline(triggerType, fetchMarketData);
+    res.json(wf);
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message ?? 'Workflow execution failed' });
+  }
+});
+
+app.get('/api/mcp/manifest', (_req, res) => {
+  res.json(getMcpToolManifest());
+});
+
+app.post('/api/mcp/call', (req, res) => {
+  const { name, arguments: args } = req.body ?? {};
+  if (!name) return res.status(400).json({ error: 'Tool name is required' });
+  const result = executeDeterministicQuantTool(String(name), args ?? {});
+  res.json({ tool: name, result });
+});
+
+// ---------- 17. Settings & Model Retraining ----------
+app.get('/api/settings', (_req, res) => {
+  res.json(getSettings());
+});
+
+app.post('/api/settings', async (req, res) => {
+  const prev = getSettings();
+  const updated = saveSettings(req.body ?? {});
+  const weightsChanged =
+    JSON.stringify(prev.customWeights) !== JSON.stringify(updated.customWeights) ||
+    prev.customBaselineDays !== updated.customBaselineDays ||
+    prev.customLookbackDays !== updated.customLookbackDays;
+  if (weightsChanged) {
+    for (const s of getActiveUniverse()) {
+      recomputeSymbolAnalytics(s.symbol);
+    }
+  }
+  generateDeterministicAlerts();
+  res.json(updated);
+});
+
+app.post('/api/models/retrain', (_req, res) => {
+  try {
+    const summary = trainAndEvaluatePredictionEngine();
+    generateDeterministicAlerts();
+    res.json({ ok: true, summary });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message ?? 'Retraining failed' });
+  }
+});
+
+// ---------- Frontend Serving (Vite Dev Middleware or Dist) ----------
+async function startServer() {
+  if (process.env.NODE_ENV !== 'production') {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  app.listen(3000, '0.0.0.0', () => {
+    console.log('SLIT Workstation Server listening on http://0.0.0.0:3000');
+  });
+}
+
+startServer();

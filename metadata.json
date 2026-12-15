@@ -1,0 +1,6 @@
+{
+  "name": "Stochastic Liquidity Intelligence Terminal",
+  "description": "NSE Quantitative Research Workstation for Liquidity Monitoring, Stochastic Modelling, GARCH Volatility, Regime Analysis, and Multi-Horizon Stress Prediction.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

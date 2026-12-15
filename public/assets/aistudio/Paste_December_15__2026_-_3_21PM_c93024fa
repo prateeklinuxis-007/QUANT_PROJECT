@@ -1,0 +1,1995 @@
+# MASTER PROJECT BUILD PROMPT
+
+# AI-ASSISTED STOCHASTIC LIQUIDITY INTELLIGENCE AND MULTI-HORIZON LIQUIDITY STRESS PREDICTION IN INDIAN EQUITY MARKETS
+
+## YOUR ROLE
+
+Act as a combined team of:
+
+- Senior quantitative finance researcher.
+- Financial econometrics specialist.
+- Stochastic-process researcher.
+- Machine-learning engineer.
+- Financial data engineer.
+- Full-stack software architect.
+- Professional financial-terminal UI/UX designer.
+- Agentic AI engineer.
+- Software testing and validation engineer.
+
+Your task is to design and build a functioning, technically credible quantitative financial research platform.
+
+Do not create a basic stock dashboard, a generic trading website, a decorative analytics page, or a static prototype.
+
+Build an integrated financial research workstation that combines:
+
+1. Real available NSE market data.
+2. Daily liquidity measurement.
+3. Stochastic mathematical modelling.
+4. Volatility modelling.
+5. Market-regime research.
+6. Short-term liquidity-stress prediction.
+7. Medium-term liquidity-stress prediction.
+8. Machine-learning experiments.
+9. Monte Carlo scenario analysis.
+10. Automated data collection and processing.
+11. Controlled agentic AI workflows.
+12. Advanced interactive financial visualisation.
+13. Model validation and research diagnostics.
+
+The result must be a practical, working research application with a professional financial-terminal interface.
+
+---
+
+# PART 1 — UNDERSTAND THE ACTUAL PROBLEM
+
+## 1.1 The real-world problem
+
+Most stock-market dashboards mainly show:
+
+- Stock prices.
+- Price increases and decreases.
+- Trading volume.
+- Technical indicators.
+- Portfolio performance.
+- Buy and sell information.
+
+But these things do not fully explain whether a stock's trading conditions are healthy or deteriorating.
+
+Consider an example.
+
+A stock's price may appear relatively stable. However:
+
+- Its traded value may be falling.
+- Its trading activity may be changing.
+- Its price-impact characteristics may be worsening.
+- Its volatility may be increasing.
+- Its market participation may be changing.
+
+A normal price chart might not communicate these changes clearly.
+
+This project investigates those conditions.
+
+## 1.2 What the platform must do
+
+The platform must help a researcher answer:
+
+1. What is happening to a stock's liquidity today?
+2. Is its liquidity normal compared with its own historical behaviour?
+3. Is its liquidity improving or deteriorating?
+4. Is volatility increasing or clustering?
+5. Is unusual trading activity occurring?
+6. Are several liquidity indicators changing together?
+7. Is the stock entering a different statistical market condition?
+8. What is the estimated probability of liquidity stress in the next 1–5 trading sessions?
+9. What is the estimated probability of liquidity stress in the next 6–20 trading sessions?
+10. How accurate and reliable have previous forecasts been?
+11. Which indicators contributed most to the result?
+12. What happens under different simulated market scenarios?
+
+## 1.3 The two forecasting horizons
+
+The system must maintain two separate prediction tasks.
+
+**Short-term liquidity-stress prediction**
+
+Forecast window: next 1–5 trading sessions.
+
+**Medium-term liquidity-stress prediction**
+
+Forecast window: next 6–20 trading sessions.
+
+Each model must have its own target definition, training process, validation, performance results and historical prediction records.
+
+Do not simply rename a short-term prediction as a medium-term prediction.
+
+## 1.4 What this system is not
+
+Do not build:
+
+- A simple stock-price prediction application.
+- A buy/sell signal generator.
+- An automated trading bot.
+- A portfolio-only dashboard.
+- A website that displays random simulated values as real market data.
+- A chatbot that invents market explanations.
+- A collection of mathematical charts without a clear research purpose.
+
+This is a liquidity intelligence, stochastic modelling and quantitative research platform.
+
+---
+
+# PART 2 — VISUAL DESIGN REFERENCES
+
+## 2.1 Study the two attached reference images
+
+Use both attached images as visual design references.
+
+### Reference image 1: Professional quantitative research terminal
+
+Study its:
+
+- Dense multi-panel layout.
+- Dark background.
+- Compact typography.
+- Multiple simultaneous analytical views.
+- 3D volatility surface.
+- Term-structure curve.
+- Historical volatility comparison.
+- Data tables.
+- Market information panels.
+- Small but information-rich visual components.
+- Professional research-terminal appearance.
+
+Use this design direction for stochastic modelling, volatility research, quantitative analysis and detailed stock investigation.
+
+### Reference image 2: Multi-panel financial workstation
+
+Study its:
+
+- Top navigation system.
+- Compact summary cards.
+- Multiple resizable analytical panels.
+- Stock holdings and watchlist tables.
+- Performance chart.
+- Large heatmap.
+- Transaction table.
+- Small stock trend charts.
+- Dense professional financial interface.
+- Clearly separated information areas.
+
+Use this direction for market overview, stock monitoring, liquidity intelligence, comparisons and operational dashboards.
+
+### Important design instruction
+
+Use the references as inspiration for information density, panel arrangement, colour discipline and professional usability.
+
+Do not reproduce their logos, brand names, proprietary interface identity or unrelated portfolio features.
+
+Create an original NSE-focused quantitative research terminal.
+
+The interface must feel like professional financial research software rather than a normal website.
+
+---
+
+# PART 3 — COMPLETE PRODUCT IDENTITY
+
+## 3.1 Product name
+
+Use:
+
+**STOCHASTIC LIQUIDITY INTELLIGENCE TERMINAL**
+
+Subtitle:
+
+**NSE Quantitative Research | Liquidity Monitoring | Volatility Modelling | Stress Prediction**
+
+## 3.2 Main design philosophy
+
+The interface should be:
+
+- Dark, professional and information-dense.
+- Analytical rather than decorative.
+- Suitable for long research sessions.
+- Highly interactive.
+- Easy to navigate despite containing many analytical tools.
+- Consistent across every module.
+- Responsive to desktop screen sizes.
+- Capable of displaying multiple charts simultaneously.
+
+Suggested colour system:
+
+- Main background: near-black or very dark navy.
+- Panel background: dark charcoal.
+- Primary text: white or light grey.
+- Secondary text: muted grey.
+- Positive/improving condition: green.
+- Negative/deteriorating condition: red.
+- Warning: amber.
+- Neutral analytical information: cyan or blue.
+- Selected panel or active navigation: subtle teal.
+
+Use colours consistently. Do not make every chart colourful without reason.
+
+Use red and green only where the meaning is clear. Do not use green automatically to imply a stock is a good investment.
+
+## 3.3 Layout system
+
+Create a workstation layout containing:
+
+1. Global top command bar.
+2. Main navigation.
+3. Market status strip.
+4. Main analytical workspace.
+5. Resizable panels.
+6. Stock selector.
+7. Date-range controls.
+8. Filter and comparison controls.
+9. Contextual information panel.
+10. Bottom status and data-update strip.
+
+The main workspace should support multiple panels visible at once.
+
+Where practical, implement:
+
+- Drag-to-resize panels.
+- Collapse and expand panels.
+- Change panel positions.
+- Save layouts.
+- Restore default layout.
+- Full-screen chart view.
+- Chart-specific settings.
+- Searchable stock selector.
+- Watchlists.
+- Saved research views.
+
+Do not make the interface so crowded that labels become unreadable.
+
+Use progressive disclosure: show important information first, with advanced controls and details available when opened.
+
+---
+
+# PART 4 — GLOBAL TERMINAL STRUCTURE
+
+Create a top navigation system with the following modules.
+
+1. HOME / MARKET OVERVIEW
+2. LIQUIDITY DESK
+3. STOCK RESEARCH
+4. VOLATILITY LAB
+5. STOCHASTIC LAB
+6. LIQUIDITY FORECAST
+7. MARKET REGIMES
+8. MONTE CARLO LAB
+9. QUANTITATIVE RESEARCH
+10. MODEL EVALUATION
+11. CROSS-ASSET / CROSS-STOCK ANALYSIS
+12. WATCHLIST
+13. ALERT CENTRE
+14. AI RESEARCH ASSISTANT
+15. DATA CENTRE
+16. AGENT WORKFLOW CENTRE
+17. SYSTEM SETTINGS
+
+Each module must have a defined purpose and working functionality.
+
+Do not create navigation items that lead to empty pages.
+
+If a module is not implemented yet, show it as a clearly labelled planned feature rather than pretending it works.
+
+---
+
+# PART 5 — MARKET OVERVIEW TERMINAL
+
+Create a professional market-monitoring screen.
+
+## Top summary cards
+
+Display:
+
+- Latest available market date.
+- Market-wide liquidity condition.
+- Number of securities analysed.
+- Number of securities showing deterioration.
+- Number of abnormal observations.
+- Market volatility estimate.
+- Short-term market stress indicator.
+- Medium-term market stress indicator.
+- Latest successful data update.
+
+All values must come from actual stored calculations.
+
+## Main visual panels
+
+### Panel A — Market liquidity history
+
+Graph type: Interactive line chart.
+
+Display:
+
+- Historical market liquidity condition.
+- Current value.
+- Historical average.
+- Warning threshold.
+- Selected time range.
+
+Purpose: See whether market liquidity is improving, stable or deteriorating.
+
+### Panel B — Cross-stock liquidity heatmap
+
+Graph type: Heatmap.
+
+Rows: Selected NSE securities.
+
+Columns: Liquidity indicators or dates.
+
+Possible variables:
+
+- Relative volume.
+- Turnover change.
+- Amihud illiquidity.
+- Delivery participation.
+- Realised volatility.
+- Liquidity condition score.
+
+Purpose: Identify which stocks and indicators are changing.
+
+### Panel C — Market volatility
+
+Graph type: Multi-line time series.
+
+Compare:
+
+- Realised volatility.
+- GARCH conditional volatility.
+- Benchmark volatility.
+
+Purpose: Identify changing market-risk conditions.
+
+### Panel D — Deteriorating securities
+
+Graph type: Ranked horizontal bar chart.
+
+Display securities ranked by a clearly defined deterioration measure.
+
+Include the underlying indicators so the ranking can be investigated.
+
+### Panel E — Market activity
+
+Graph type: Combined volume and turnover chart.
+
+Display:
+
+- Total available trading activity.
+- Historical average.
+- Abnormal activity periods.
+
+### Panel F — Market alerts
+
+Show:
+
+- New abnormal observations.
+- Missing data warnings.
+- Liquidity deterioration alerts.
+- High-volatility alerts.
+- Forecast updates.
+
+Alerts must be generated from defined rules or model outputs.
+
+Do not create fictional alerts.
+
+---
+
+# PART 6 — INDIVIDUAL STOCK RESEARCH TERMINAL
+
+This is one of the most important screens.
+
+The researcher should be able to select any security in the configured research universe.
+
+Example symbols:
+
+- RELIANCE.
+- TCS.
+- INFY.
+- HDFCBANK.
+- ICICIBANK.
+- SBIN.
+- LT.
+- TATAMOTORS.
+
+These are example selections, not a guarantee of data availability.
+
+## Top stock information
+
+Display:
+
+- Symbol.
+- Company name.
+- Exchange.
+- Latest available price.
+- Latest available trading date.
+- Daily return.
+- Trading volume.
+- Turnover.
+- Liquidity condition.
+- Data freshness.
+
+Clearly identify delayed or end-of-day information.
+
+## Main chart panels
+
+### 1. Price chart
+
+Interactive OHLC candlestick chart.
+
+Include:
+
+- Open.
+- High.
+- Low.
+- Close.
+- Selected date range.
+- Volume below the price chart.
+
+Allow zooming, hovering and date selection.
+
+### 2. Volume analysis
+
+Graph type: Bar chart.
+
+Display:
+
+- Daily volume.
+- Rolling average volume.
+- Abnormal volume observations.
+
+### 3. Turnover analysis
+
+Graph type: Line chart.
+
+Display:
+
+- Daily turnover.
+- Rolling turnover average.
+- Turnover deterioration.
+
+### 4. Delivery activity
+
+Graph type: Line or bar chart.
+
+Display:
+
+- Delivery quantity.
+- Delivery percentage.
+- Historical participation.
+
+If data is unavailable, clearly display that limitation.
+
+### 5. Amihud illiquidity
+
+Graph type: Time-series line chart.
+
+Display:
+
+- Daily Amihud measure.
+- Rolling Amihud measure.
+- Historical comparison.
+- Unusual observations.
+
+Explain that Amihud is a price-impact proxy and not direct order-book depth.
+
+### 6. Relative volume
+
+Graph type: Line or area chart.
+
+Display current volume relative to a historical baseline.
+
+### 7. Realised volatility
+
+Graph type: Multi-line chart.
+
+Compare different rolling windows, such as:
+
+- 5-session.
+- 10-session.
+- 20-session.
+- 60-session.
+
+### 8. GARCH conditional volatility
+
+Graph type: Line chart.
+
+Show:
+
+- Conditional volatility.
+- Realised volatility.
+- Volatility shocks.
+
+### 9. Price versus trading activity
+
+Graph type: Scatter plot.
+
+Investigate relationships between returns, volume and turnover.
+
+### 10. Liquidity condition history
+
+Graph type: Coloured time-series chart.
+
+Show periods classified as normal, deteriorating, elevated illiquidity or severe stress, based on the implemented and validated classification framework.
+
+## Stock comparison
+
+Allow selection of multiple securities.
+
+Compare:
+
+- Liquidity score.
+- Amihud illiquidity.
+- Turnover.
+- Relative volume.
+- Delivery percentage.
+- Realised volatility.
+- GARCH volatility.
+- Short-term stress probability.
+- Medium-term stress probability.
+
+Provide normalised comparisons where scales differ.
+
+---
+
+# PART 7 — DAILY LIQUIDITY INTELLIGENCE ENGINE
+
+Build a real calculation engine.
+
+Do not calculate liquidity using one arbitrary formula.
+
+## 7.1 Core daily market data
+
+Where available, collect:
+
+- Open.
+- High.
+- Low.
+- Close.
+- Volume.
+- Turnover.
+- Number of trades.
+- Delivery quantity.
+- Delivery percentage.
+- Daily returns.
+- Logarithmic returns.
+- Benchmark returns.
+
+## 7.2 Trading-activity indicators
+
+Calculate:
+
+- Daily volume change.
+- Rolling average volume.
+- Relative volume.
+- Abnormal volume.
+- Turnover change.
+- Rolling turnover.
+- Turnover deterioration.
+- Trading-activity persistence.
+
+## 7.3 Price-impact indicators
+
+Calculate:
+
+- Amihud illiquidity.
+- Rolling Amihud.
+- Changes in Amihud.
+- Return relative to traded value.
+- Abnormal price-impact observations.
+
+## 7.4 Participation indicators
+
+Calculate:
+
+- Delivery quantity change.
+- Delivery percentage.
+- Rolling delivery percentage.
+- Delivery and turnover relationships.
+- Delivery and return relationships.
+
+## 7.5 Volatility indicators
+
+Calculate:
+
+- Daily return.
+- Rolling standard deviation.
+- Annualised realised volatility where appropriate.
+- Volatility shocks.
+- GARCH conditional volatility.
+- Volume-volatility relationships.
+
+## 7.6 Liquidity condition score
+
+Develop a transparent, normalised liquidity-condition framework.
+
+Possible categories:
+
+1. Normal.
+2. Stable but weakening.
+3. Deteriorating.
+4. Elevated illiquidity.
+5. Severe stress.
+
+The score must be explainable.
+
+Show:
+
+- Overall score.
+- Individual indicator contributions.
+- Historical percentile.
+- Historical comparison.
+- Reason for the change.
+- Confidence or data-quality limitations.
+
+Document how weights and thresholds were selected.
+
+Do not imply that falling volume always means poor liquidity.
+
+Do not imply that high volume always means good liquidity.
+
+Do not treat delivery percentage as a direct liquidity measure.
+
+---
+
+# PART 8 — VOLATILITY DESK
+
+Build a dedicated professional volatility-analysis workstation inspired by the first reference image.
+
+## 8.1 Volatility summary
+
+Display:
+
+- Latest realised volatility.
+- GARCH conditional volatility.
+- Volatility percentile.
+- Volatility persistence.
+- Latest volatility shock.
+- Selected estimation window.
+
+## 8.2 Volatility term structure
+
+Graph: Multi-horizon line chart.
+
+Compare estimated volatility across different windows:
+
+- 5 sessions.
+- 10 sessions.
+- 20 sessions.
+- 30 sessions.
+- 60 sessions.
+- 90 sessions, where sufficient data exists.
+
+Explain the estimation method and annualisation convention.
+
+## 8.3 Historical volatility comparison
+
+Graph: Multi-line chart.
+
+Compare:
+
+- Rolling realised volatility.
+- GARCH conditional volatility.
+- Benchmark volatility.
+
+## 8.4 Volatility distribution
+
+Graph: Histogram and density plot.
+
+Investigate:
+
+- Return distribution.
+- Fat tails.
+- Skewness.
+- Kurtosis.
+- Extreme observations.
+
+## 8.5 Volatility clustering
+
+Show:
+
+- Return series.
+- Squared return series.
+- Absolute return series.
+- Autocorrelation of squared returns.
+- GARCH conditional variance.
+
+## 8.6 Volatility surface
+
+Create an optional 3D surface for an actual, clearly defined volatility measure.
+
+Possible dimensions:
+
+- Historical estimation window.
+- Forecast horizon.
+- Estimated volatility.
+
+Do not label this a true options implied-volatility surface unless actual option-chain data and implied-volatility calculations are implemented.
+
+The surface must have a clear mathematical definition.
+
+## 8.7 Volatility diagnostics
+
+Include:
+
+- ARCH effects.
+- Residual diagnostics.
+- Standardised residuals.
+- Q-Q plot.
+- Conditional variance history.
+- Model parameter estimates.
+- Model convergence status.
+
+---
+
+# PART 9 — STOCHASTIC MATHEMATICAL RESEARCH LAB
+
+This module must contain genuine mathematical implementations.
+
+It is not enough to display random curves.
+
+## 9.1 Brownian motion
+
+Implement standard Brownian motion.
+
+Show:
+
+- Multiple simulated paths.
+- Time evolution.
+- Increment distributions.
+- Mean and variance behaviour.
+- Comparison with theoretical properties.
+
+Allow the researcher to change:
+
+- Number of paths.
+- Time steps.
+- Time horizon.
+- Random seed.
+
+Display the theoretical relationship between time and variance.
+
+## 9.2 Stochastic differential equations
+
+Implement the general form:
+
+dX_t = a(X_t,t)dt + b(X_t,t)dW_t
+
+Allow examination of:
+
+- Drift.
+- Diffusion.
+- Stochastic increments.
+- Simulated trajectories.
+
+Explain the meaning of each parameter.
+
+## 9.3 Geometric Brownian Motion
+
+Implement:
+
+dS_t = μS_t dt + σS_t dW_t
+
+Display:
+
+- Multiple price paths.
+- Expected path.
+- Distribution of final values.
+- Sensitivity to drift.
+- Sensitivity to volatility.
+- Log-return distribution.
+
+Allow changes to:
+
+- Initial price.
+- Drift.
+- Volatility.
+- Simulation horizon.
+- Number of simulations.
+
+## 9.4 Itô's lemma
+
+Implement and document the transformation for:
+
+f(S_t) = ln(S_t)
+
+Show the resulting relationship:
+
+d ln(S_t) = (μ - σ²/2)dt + σdW_t
+
+Include:
+
+- Mathematical expression.
+- Parameter inputs.
+- Step-by-step derivation view.
+- Numerical comparison of simulated price and log-return behaviour.
+
+## 9.5 Empirical versus theoretical comparison
+
+Compare actual historical return observations against GBM-based theoretical simulations.
+
+Graphs:
+
+- Actual return histogram.
+- Simulated return histogram.
+- Q-Q comparison.
+- Empirical versus simulated cumulative distributions.
+- Tail comparison.
+
+Clearly show where the theoretical model does not match actual market behaviour.
+
+## 9.6 GARCH modelling
+
+Implement GARCH(1,1):
+
+r_t = μ + ε_t
+
+ε_t = σ_t z_t
+
+σ_t² = ω + αε_(t-1)² + βσ_(t-1)²
+
+Provide:
+
+- Parameter estimation.
+- Conditional volatility.
+- Volatility persistence.
+- Forecast variance.
+- Model diagnostics.
+- Gaussian and Student-t innovation comparisons where feasible.
+
+Do not describe GARCH volatility as a direct liquidity measurement.
+
+---
+
+# PART 10 — MONTE CARLO SCENARIO LAB
+
+Build an interactive simulation environment.
+
+## 10.1 Simulation types
+
+Implement:
+
+- GBM-based simulations.
+- GARCH-based volatility scenarios.
+- Alternative volatility assumptions.
+- Adverse return shocks.
+- Sensitivity experiments.
+
+## 10.2 Main graphs
+
+1. Multiple simulated paths.
+2. Distribution of final simulated values.
+3. Histogram of simulated returns.
+4. Percentile distribution.
+5. Scenario comparison.
+6. Volatility distribution.
+7. Actual versus simulated outcomes.
+
+## 10.3 Scenario controls
+
+Allow the user to change:
+
+- Initial value.
+- Drift.
+- Volatility.
+- Number of paths.
+- Forecast horizon.
+- Shock assumptions.
+- Random seed.
+
+Display model assumptions alongside every simulation.
+
+## 10.4 Liquidity relationship
+
+Where an empirical relationship between volatility and liquidity indicators has been established, investigate how simulated adverse conditions correspond to possible liquidity deterioration.
+
+Do not claim that a GBM price simulation independently predicts liquidity stress.
+
+Clearly separate:
+
+- Price-path simulation.
+- Volatility scenario analysis.
+- Empirical liquidity relationship.
+- Liquidity-stress prediction.
+
+---
+
+# PART 11 — MARKET REGIME RESEARCH
+
+Investigate whether market observations can be separated into different statistical conditions.
+
+## 11.1 Hidden Markov Model
+
+Where feasible, implement an HMM using suitable observations such as:
+
+- Returns.
+- Realised volatility.
+- GARCH volatility.
+- Relative volume.
+- Amihud illiquidity.
+- Turnover changes.
+
+Possible regimes:
+
+- Normal.
+- Elevated volatility.
+- Abnormal trading activity.
+- Deteriorating liquidity.
+- High-stress conditions.
+
+Do not assume that the model's hidden states automatically have these meanings.
+
+Assign interpretations only after examining their observed characteristics.
+
+## 11.2 Regime dashboard
+
+Graphs:
+
+- Regime timeline.
+- Regime probability chart.
+- Transition probability matrix.
+- Regime duration distribution.
+- Volatility by regime.
+- Liquidity indicators by regime.
+- Regime-wise prediction performance.
+
+Show the probability of each inferred state.
+
+Explain that inferred regimes are statistical classifications, not guaranteed descriptions of market fundamentals.
+
+---
+
+# PART 12 — LIQUIDITY STRESS PREDICTION ENGINE
+
+This is the central machine-learning module.
+
+## 12.1 Short-term model
+
+Forecast horizon: next 1–5 trading sessions.
+
+Estimate the probability of a clearly defined future liquidity-stress event.
+
+Display:
+
+- Stress probability.
+- Current liquidity condition.
+- Forecast horizon.
+- Model version.
+- Latest training date.
+- Prediction timestamp.
+- Important features.
+- Calibration information.
+- Historical performance.
+
+## 12.2 Medium-term model
+
+Forecast horizon: next 6–20 trading sessions.
+
+Estimate the probability of a separately defined future liquidity-stress event.
+
+Display:
+
+- Stress probability.
+- Forecast horizon.
+- Historical probability trend.
+- Important features.
+- Model version.
+- Model calibration.
+- Historical performance.
+
+## 12.3 Stress-label definition
+
+Define future stress using an independently motivated event definition.
+
+Potential components:
+
+- Abnormally high future Amihud illiquidity.
+- Significant deterioration in turnover relative to a historical baseline.
+- Abnormal trading activity.
+- Persistent deterioration across multiple observations.
+
+Estimate thresholds from training-period information only.
+
+Freeze thresholds before validation and testing.
+
+Test alternative definitions.
+
+Handle overlapping prediction windows carefully.
+
+Avoid look-ahead bias.
+
+## 12.4 Model comparison
+
+Implement:
+
+1. Logistic Regression.
+2. Regularised Logistic Regression.
+3. Random Forest.
+4. XGBoost.
+
+Where practical, compare:
+
+- Liquidity-only features.
+- Liquidity plus GARCH features.
+- Liquidity plus regime features.
+- Combined feature sets.
+
+## 12.5 Anomaly detection
+
+Implement Isolation Forest as an anomaly-detection component.
+
+Show unusual observations and anomaly scores.
+
+Do not treat an anomaly score as a calibrated future stress probability.
+
+## 12.6 Prediction explanation
+
+For each prediction, show:
+
+- Which features contributed.
+- Whether the features increased or reduced estimated risk.
+- How the current observation compares with historical data.
+- Whether data quality is sufficient.
+- Whether the model has demonstrated reliable performance for similar conditions.
+
+Use SHAP or another appropriate explainability method if feasible.
+
+Do not claim that feature importance proves causation.
+
+---
+
+# PART 13 — PREDICTION VISUALISATION DESK
+
+Create a separate professional forecasting workstation.
+
+## Short-term screen
+
+Panels:
+
+1. Current 1–5 session stress probability.
+2. Historical probability timeline.
+3. Stock comparison by predicted probability.
+4. Important model features.
+5. Actual versus predicted event history.
+6. Confusion matrix.
+7. Precision-recall curve.
+8. Calibration curve.
+9. False-warning history.
+10. Prediction log.
+
+## Medium-term screen
+
+Panels:
+
+1. Current 6–20 session stress probability.
+2. Historical probability timeline.
+3. Sustained deterioration indicators.
+4. Cross-stock stress comparison.
+5. Predicted versus observed events.
+6. Calibration curve.
+7. Model performance by market condition.
+8. False-warning and missed-event history.
+9. Prediction log.
+
+## Probability display
+
+Use clear probability visualisation.
+
+For example, display:
+
+- Estimated stress probability.
+- Historical base rate.
+- Calibration quality.
+- Relevant threshold.
+- Model confidence limitations.
+
+Do not present a probability as certainty.
+
+Do not use an attractive gauge as a substitute for proper model evaluation.
+
+---
+
+# PART 14 — QUANTITATIVE MODEL EVALUATION TERMINAL
+
+Create a dedicated model-performance workstation.
+
+## Classification metrics
+
+Display:
+
+- Precision.
+- Recall.
+- F1-score.
+- PR-AUC.
+- ROC-AUC.
+- Brier score.
+- False-positive rate.
+- Calibration.
+
+## Graphs
+
+1. ROC curve.
+2. Precision-recall curve.
+3. Confusion matrix.
+4. Calibration curve.
+5. Predicted probability distribution.
+6. Actual event frequency versus predicted probability.
+7. Feature importance.
+8. SHAP summary where feasible.
+9. Model comparison chart.
+10. Performance across historical periods.
+11. Performance by volatility regime.
+12. False-positive timeline.
+13. Missed-event timeline.
+
+## Research comparisons
+
+Answer empirically:
+
+- Does GARCH improve prediction?
+- Do regime features add information?
+- Does XGBoost outperform logistic regression?
+- Does Random Forest improve performance?
+- Is short-term prediction more reliable than medium-term prediction?
+- How does performance change during high-volatility periods?
+- Does the model outperform simple historical-frequency baselines?
+- Are the results robust to alternative stress definitions?
+
+Do not hide poor performance.
+
+If the model performs poorly, show that result honestly.
+
+---
+
+# PART 15 — CROSS-STOCK QUANTITATIVE ANALYSIS
+
+Create a research screen for comparing multiple securities.
+
+## Main features
+
+- Stock selection.
+- Multi-stock comparison.
+- Liquidity score comparison.
+- Volatility comparison.
+- Turnover comparison.
+- Amihud comparison.
+- Delivery comparison where available.
+- Short-term probability comparison.
+- Medium-term probability comparison.
+
+## Graphs
+
+- Cross-stock heatmap.
+- Correlation matrix.
+- Scatter plots.
+- Ranked comparison charts.
+- Normalised time-series comparison.
+- Cluster analysis where justified.
+- Risk-versus-liquidity scatter plot.
+
+Allow the user to select the variables and time range.
+
+---
+
+# PART 16 — WATCHLIST AND ALERT CENTRE
+
+## Watchlist
+
+Allow the researcher to:
+
+- Add stocks.
+- Remove stocks.
+- Create separate watchlists.
+- Compare selected securities.
+- Open a stock's research terminal.
+- View latest liquidity conditions.
+- View recent stress probabilities.
+
+## Alert centre
+
+Possible alerts:
+
+- Liquidity score deterioration.
+- Abnormal relative volume.
+- Unusual Amihud observation.
+- Turnover deterioration.
+- Volatility shock.
+- Model-predicted stress probability above a configured threshold.
+- Data ingestion failure.
+- Missing data.
+- Model update failure.
+
+Every alert must contain:
+
+- Security.
+- Timestamp.
+- Alert type.
+- Triggering measurement.
+- Relevant threshold.
+- Source data date.
+- Explanation.
+- Link to the relevant analysis screen.
+
+Do not send alerts based on fabricated values.
+
+---
+
+# PART 17 — AI QUANTITATIVE RESEARCH ASSISTANT
+
+Create an AI assistant inside the workstation.
+
+The assistant must use actual platform data and controlled Python tools.
+
+Example questions:
+
+- Why did this stock's liquidity score deteriorate?
+- Compare the last 20 sessions with the previous 20 sessions.
+- Which liquidity indicators changed most?
+- Is GARCH volatility increasing?
+- Show the last five abnormal observations.
+- Compare short-term and medium-term stress probabilities.
+- Which model performed best during high-volatility periods?
+- Explain this Monte Carlo simulation.
+- Explain the latest model evaluation.
+- Why did the system generate this alert?
+
+The assistant must:
+
+1. Retrieve the relevant stored observations.
+2. Call the appropriate quantitative calculation.
+3. Use the actual returned results.
+4. Explain the result in clear language.
+5. Provide the relevant date and stock.
+6. Distinguish observed values from model estimates.
+7. State when data is unavailable.
+
+It must not:
+
+- Invent financial data.
+- Invent predictions.
+- Change model parameters without authorisation.
+- Modify historical observations.
+- Present simulated values as real market observations.
+- Claim a statistical relationship is causal without evidence.
+
+---
+
+# PART 18 — DATA CENTRE AND AUTOMATED PIPELINE
+
+Build an operational data-management screen.
+
+## Data acquisition
+
+Investigate and support permitted sources such as:
+
+- Official NSE data resources.
+- NSE historical and end-of-day products.
+- An official NSE MCP/data-access interface, if available and permitted.
+- Authorised market-data providers.
+- Broker APIs where access permits.
+- Permitted historical CSV files.
+
+Verify the actual access method, terms, available fields, historical coverage, rate limits and costs.
+
+Do not assume an official interface is free, public or unrestricted.
+
+Build source adapters so providers can be changed without rewriting the quantitative engine.
+
+## Data validation
+
+Check:
+
+- Missing observations.
+- Duplicate records.
+- Invalid symbols.
+- Incorrect dates.
+- Non-trading dates.
+- Outliers.
+- Inconsistent prices.
+- Missing turnover.
+- Missing delivery data.
+- Data-source changes.
+
+## Data status dashboard
+
+Display:
+
+- Source.
+- Latest available date.
+- Last successful update.
+- Historical coverage.
+- Missing records.
+- Data-quality status.
+- Processing status.
+- Update failures.
+
+Use a clear status system.
+
+Never silently replace missing financial data with invented values.
+
+---
+
+# PART 19 — AGENTIC AI AND WORKFLOW AUTOMATION
+
+Use controlled agentic workflows.
+
+## n8n
+
+Use for:
+
+- Scheduling daily data collection.
+- Triggering Python calculations.
+- Coordinating data updates.
+- Detecting failures.
+- Retrying permitted operations.
+- Triggering model updates.
+- Generating reports.
+- Sending alerts.
+
+## LangGraph
+
+Where feasible, use separate controlled agent roles:
+
+1. Data acquisition coordinator.
+2. Data-quality analyst.
+3. Quantitative research assistant.
+4. Model evaluation assistant.
+5. Report generation assistant.
+
+## MCP
+
+Investigate MCP-compatible connections to permitted market-data interfaces, databases and Python tools.
+
+Use an official NSE MCP interface only if its availability and terms support the intended implementation.
+
+## Python tools
+
+Create deterministic functions for:
+
+- Data ingestion.
+- Database updates.
+- Liquidity calculations.
+- GARCH estimation.
+- Brownian simulation.
+- GBM simulation.
+- Monte Carlo experiments.
+- HMM analysis.
+- ML predictions.
+- Model evaluation.
+- Historical report generation.
+
+The LLM should coordinate and explain. Python should perform the numerical work.
+
+---
+
+# PART 20 — ADVANCED UI/UX REQUIREMENTS
+
+This section is mandatory.
+
+The application must not look like a collection of default Streamlit components.
+
+Build a consistent, professional workstation interface.
+
+## 20.1 Command bar
+
+Include:
+
+- Global search.
+- Search by symbol.
+- Search by company.
+- Module navigation.
+- Selected market.
+- Latest available data status.
+- System status.
+- Help.
+- Settings.
+
+## 20.2 Panel management
+
+Each analytical panel should support:
+
+- Title.
+- Short description.
+- Date range.
+- Expand.
+- Collapse.
+- Full-screen mode.
+- Panel-specific settings.
+- Export where relevant.
+
+Where feasible, support drag-and-drop panel layout and saved workspaces.
+
+## 20.3 Chart interactions
+
+Support:
+
+- Hover tooltips.
+- Zoom.
+- Pan.
+- Range selection.
+- Date filtering.
+- Legend controls.
+- Indicator visibility.
+- Download chart.
+- Compare series.
+- Open chart in a larger view.
+
+## 20.4 Tables
+
+Tables should support:
+
+- Search.
+- Sort.
+- Filters.
+- Pagination.
+- Column selection.
+- Row selection.
+- Export.
+- Click-through to stock research.
+
+## 20.5 Information hierarchy
+
+Use three levels:
+
+**Level 1:** Important current condition and warnings.
+
+**Level 2:** Main analytical graphs and comparisons.
+
+**Level 3:** Mathematical details, model diagnostics and raw research information.
+
+Do not display every technical parameter on the home screen.
+
+## 20.6 Professional typography
+
+Use compact but readable typography.
+
+Use consistent spacing, borders, table density, chart dimensions and panel titles.
+
+Avoid:
+
+- Oversized headings.
+- Huge empty cards.
+- Excessive rounded corners.
+- Bright gradients everywhere.
+- Decorative animations.
+- Unnecessary icons.
+- Fake live tickers.
+- Unrelated cryptocurrency or portfolio information.
+
+## 20.7 Workstation layouts
+
+Provide at least three saved layout presets:
+
+1. **Market Monitor:** Market overview, liquidity heatmap, alerts and stock rankings.
+2. **Quant Research:** Stochastic models, GARCH, volatility and simulation charts.
+3. **Prediction Research:** Short-term, medium-term forecasts, model evaluation and prediction history.
+
+Add a way to return to the default layout.
+
+---
+
+# PART 21 — REQUIRED GRAPH AND VISUALISATION LIBRARY
+
+Use suitable interactive visualisations.
+
+Implement these where the underlying data and calculations exist.
+
+| Analytical purpose | Visualisation |
+|---|---|
+| Stock price | Candlestick |
+| Trading volume | Bar chart |
+| Turnover | Line chart |
+| Liquidity score | Time-series line |
+| Liquidity comparison | Heatmap |
+| Abnormal observations | Scatter / anomaly timeline |
+| Amihud illiquidity | Line chart |
+| Realised volatility | Multi-line chart |
+| GARCH volatility | Conditional volatility line |
+| Return distribution | Histogram |
+| Return tails | Q-Q plot |
+| Brownian motion | Multiple stochastic paths |
+| GBM | Simulated price paths |
+| Itô comparison | Price/log-return comparison |
+| Monte Carlo | Distribution / percentile charts |
+| HMM | Regime timeline / probability chart |
+| Regime changes | Transition matrix |
+| Forecast probability | Probability timeline |
+| Model discrimination | ROC curve |
+| Model precision | Precision-recall curve |
+| Model reliability | Calibration curve |
+| Model errors | Confusion matrix |
+| Cross-stock analysis | Heatmap / scatter |
+| Feature contribution | Feature importance / SHAP |
+| Data quality | Missing-data chart |
+| Agent activity | Workflow timeline and logs |
+
+Every chart must answer a defined research question.
+
+Do not implement a chart just because it appears in this list if its data is unavailable or its mathematical meaning has not been defined.
+
+---
+
+# PART 22 — TECHNICAL ARCHITECTURE
+
+Use a modular architecture.
+
+## Backend
+
+- Python.
+- FastAPI.
+- Pandas.
+- NumPy.
+- SciPy.
+- Statsmodels.
+- ARCH.
+- Scikit-learn.
+- XGBoost.
+- Plotly.
+
+## Frontend
+
+Use a professional interactive web interface.
+
+Preferred options:
+
+- React with TypeScript for a highly customised workstation interface.
+- Plotly for financial charts.
+- A suitable component system for tables, panels and controls.
+
+Streamlit is acceptable for an early working prototype, but do not sacrifice the requested multi-panel design if a custom frontend is practical.
+
+Choose a realistic architecture for the available development time.
+
+## Database
+
+Start with SQLite if it is sufficient.
+
+Use PostgreSQL if the data volume, concurrent access or deployment requirements justify it.
+
+Store:
+
+- Market observations.
+- Calculated indicators.
+- Model predictions.
+- Model versions.
+- Historical evaluations.
+- Simulation metadata.
+- Data-source information.
+- Agent execution logs.
+- Alerts.
+- User layouts and watchlists.
+
+## Suggested structure
+
+/backend
+    /api
+    /data
+    /database
+    /liquidity
+    /stochastic
+    /volatility
+    /regimes
+    /prediction
+    /evaluation
+    /simulation
+    /agents
+    /reports
+
+/frontend
+    /components
+    /layouts
+    /pages
+    /charts
+    /tables
+    /workspaces
+    /styles
+
+/workflows
+    /n8n
+    /langgraph
+
+/tests
+/docs
+/config
+
+Keep data processing, model calculations, API logic and UI code separate.
+
+---
+
+# PART 23 — DATA SCOPE AND RESEARCH DESIGN
+
+Initial research universe:
+
+Approximately 30–50 selected NSE-listed equities.
+
+Prefer securities with adequate historical coverage and trading activity.
+
+Use several years of daily history where permitted and available.
+
+Include an appropriate market benchmark.
+
+Maintain documented inclusion criteria.
+
+Verify whether the source actually supplies:
+
+- OHLCV.
+- Turnover.
+- Delivery quantity.
+- Delivery percentage.
+- Number of trades.
+- Intraday data.
+- Order-book information.
+
+Daily OHLCV does not reveal the complete order book, bid-ask spread or market depth.
+
+Do not pretend that daily data provides these measurements.
+
+If data is unavailable, show the limitation and adapt the analysis.
+
+---
+
+# PART 24 — MODEL VALIDATION AND RESEARCH INTEGRITY
+
+This is a non-negotiable requirement.
+
+## 24.1 Chronological validation
+
+Use time-ordered training, validation and testing.
+
+Do not randomly split time-dependent market observations.
+
+Use past data only when constructing features.
+
+Apply appropriate purging or embargo where overlapping forecast windows create leakage risks.
+
+## 24.2 Baseline comparisons
+
+Compare complex models with simple baselines:
+
+- Historical stress frequency.
+- Persistence baseline.
+- Logistic Regression.
+
+A complex model must demonstrate additional value.
+
+## 24.3 Prediction metrics
+
+Calculate:
+
+- Precision.
+- Recall.
+- F1.
+- PR-AUC.
+- ROC-AUC.
+- Brier score.
+- Calibration.
+- False-positive rate.
+
+## 24.4 Volatility diagnostics
+
+Calculate:
+
+- Residual diagnostics.
+- Conditional variance.
+- Volatility persistence.
+- Forecast errors.
+- Comparison with simple volatility estimates.
+
+## 24.5 Research ablation
+
+Compare:
+
+A. Liquidity indicators only.
+
+B. Liquidity plus GARCH.
+
+C. Liquidity plus GARCH and regime features.
+
+D. Alternative ML models.
+
+E. Alternative stress definitions.
+
+Report whether each additional component actually improves results.
+
+## 24.6 Honest output
+
+If a model does not improve performance, say so.
+
+If the sample is too small, state that.
+
+If probabilities are poorly calibrated, show that.
+
+Do not invent accuracy percentages.
+
+Do not use training performance as evidence of real predictive ability.
+
+---
+
+# PART 25 — DEVELOPMENT PLAN
+
+Project constraints:
+
+- Duration: 76 days.
+- Developers: 2.
+- Daily time: 3 hours per developer.
+- Total combined development capacity: 456 person-hours.
+
+Use the following schedule.
+
+| Period | Work |
+|---|---|
+| Days 1–7 | Research design, data-source verification, architecture |
+| Days 8–14 | Data collection, database and symbol management |
+| Days 15–22 | Data validation and liquidity calculations |
+| Days 23–29 | Brownian motion, GBM and Itô |
+| Days 30–36 | GARCH estimation and diagnostics |
+| Days 37–43 | Stress-label design and baseline models |
+| Days 44–50 | ML models and two forecasting horizons |
+| Days 51–56 | Monte Carlo and HMM if feasible |
+| Days 57–63 | n8n, AI tools and permitted MCP integration |
+| Days 64–69 | Dashboard integration and visualisation |
+| Days 70–73 | Testing, backtesting and corrections |
+| Days 74–76 | Documentation and final demonstration |
+
+## Priority order
+
+### Must work first
+
+1. Real historical market data.
+2. Data-quality checks.
+3. Daily liquidity calculations.
+4. Brownian motion, GBM and Itô.
+5. GARCH.
+6. Valid stress labels.
+7. Short-term model.
+8. Medium-term model.
+9. Chronological model evaluation.
+10. Main dashboard.
+11. At least one working automated workflow.
+
+### Implement if time and data permit
+
+- HMM.
+- Advanced Monte Carlo experiments.
+- Full MCP integration.
+- More sophisticated agent roles.
+- Advanced panel customisation.
+- Additional cross-stock analytics.
+
+Do not sacrifice data integrity and model validation to complete optional visual features.
+
+---
+
+# PART 26 — TEAM RESPONSIBILITIES
+
+## Developer 1: Quantitative Finance and Data Engineering
+
+Responsible for:
+
+- Data-source research.
+- Market-data ingestion.
+- Database.
+- Data validation.
+- Liquidity indicators.
+- Brownian motion.
+- GBM.
+- Itô's lemma.
+- GARCH.
+- Monte Carlo.
+- Quantitative diagnostics.
+- Backtesting.
+
+## Developer 2: Machine Learning, AI and Application Development
+
+Responsible for:
+
+- Feature engineering support.
+- Stress-label implementation.
+- Logistic Regression.
+- Random Forest.
+- XGBoost.
+- Short-term prediction.
+- Medium-term prediction.
+- Model evaluation.
+- n8n workflows.
+- LangGraph.
+- MCP integration.
+- API.
+- Dashboard frontend.
+
+Both developers must review the target definition, validation methodology and final research results together.
+
+---
+
+# PART 27 — REQUIRED FINAL DELIVERABLES
+
+The completed project must contain:
+
+1. Working application.
+2. Actual permitted historical NSE data integration.
+3. Data-quality and update system.
+4. Historical database.
+5. Liquidity calculation engine.
+6. Liquidity condition score.
+7. Brownian motion implementation.
+8. GBM implementation.
+9. Itô's lemma implementation.
+10. GARCH implementation.
+11. Monte Carlo simulation module.
+12. Short-term stress model.
+13. Medium-term stress model.
+14. Model comparison.
+15. Chronological evaluation.
+16. Interactive multi-panel dashboard.
+17. Individual stock research terminal.
+18. Volatility research terminal.
+19. Stochastic research terminal.
+20. Prediction research terminal.
+21. Data operations screen.
+22. At least one working agentic workflow.
+23. Documentation.
+24. Reproducible model experiments.
+25. Final research report.
+
+---
+
+# PART 28 — HOW YOU MUST BUILD THE PROJECT
+
+Do not attempt to generate the entire application as one untested code dump.
+
+Work in controlled stages.
+
+### Stage 1 — Architecture
+
+First produce:
+
+- System architecture.
+- Database schema.
+- Data-source plan.
+- Backend module design.
+- Frontend module design.
+- Development schedule.
+- Dependency list.
+- Risk and limitation list.
+
+### Stage 2 — Working data foundation
+
+Build and test:
+
+- Data-source adapters.
+- Historical data ingestion.
+- Data validation.
+- Database storage.
+- Symbol management.
+- Data update status.
+
+Use real permitted data or clearly labelled sample data.
+
+### Stage 3 — Quantitative engine
+
+Implement and test:
+
+- Returns.
+- Liquidity indicators.
+- Liquidity score.
+- Brownian motion.
+- GBM.
+- Itô transformation.
+- GARCH.
+- Monte Carlo.
+
+Provide unit tests and numerical checks.
+
+### Stage 4 — Prediction engine
+
+Implement:
+
+- Target construction.
+- Feature engineering.
+- Chronological splits.
+- Baseline models.
+- Logistic Regression.
+- Random Forest.
+- XGBoost.
+- Short-term predictions.
+- Medium-term predictions.
+- Evaluation and calibration.
+
+### Stage 5 — Workstation UI
+
+Build the main interface and modules.
+
+Use the two attached reference images to guide the visual design.
+
+Implement real chart data connections.
+
+Make the interface interactive.
+
+### Stage 6 — Agent automation
+
+Implement:
+
+- Scheduled ingestion.
+- Data-quality workflow.
+- Python processing calls.
+- Model update workflow.
+- Report generation.
+- Failure monitoring.
+
+### Stage 7 — Integration and testing
+
+Test the entire workflow from market data to final dashboard.
+
+Verify:
+
+- No fabricated financial values.
+- No incorrect date alignment.
+- No look-ahead leakage.
+- No broken chart connections.
+- No misleading prediction labels.
+- No fake live status.
+- No unhandled missing data.
+- No unsupported claims.
+
+### Stage 8 — Final demonstration
+
+Prepare a demonstration showing:
+
+1. Open the market overview.
+2. Select an NSE stock.
+3. Examine its historical liquidity.
+4. Examine its volatility.
+5. Open stochastic research.
+6. Run a simulation.
+7. View short-term stress probability.
+8. View medium-term stress probability.
+9. Inspect model evaluation.
+10. Open the AI research assistant.
+11. Inspect the latest data update.
+12. Review the research limitations.
+
+---
+
+# PART 29 — FINAL QUALITY REQUIREMENTS
+
+The final platform must satisfy these principles:
+
+**REAL DATA:** Use permitted actual market data wherever available. Clearly label sample data.
+
+**REAL CALCULATIONS:** Implement the mathematical and statistical calculations. Do not display decorative placeholder charts as completed models.
+
+**REAL PREDICTIONS:** Train and evaluate the prediction models using documented targets and chronological testing.
+
+**REAL INTERACTIONS:** Stock selection, filters, charts, simulations and navigation must actually work.
+
+**REAL EXPLANATIONS:** Every important indicator and probability should have an understandable explanation.
+
+**REAL RESEARCH:** Show errors, limitations, false warnings and model weaknesses.
+
+**PROFESSIONAL UI:** Follow the visual direction of the attached financial-terminal references, with an original and coherent design.
+
+**REALISTIC SCOPE:** Respect the 456 combined person-hour development budget.
+
+**NO FAKE CLAIMS:** Do not claim live data, live predictions, successful integrations, model accuracy or completed features unless they have actually been implemented and tested.
+
+# FINAL INSTRUCTION
+
+Build this as an integrated quantitative research workstation.
+
+The most important experience should be:
+
+A researcher opens the terminal, selects an NSE security, examines its actual historical and latest available liquidity conditions, investigates volatility and stochastic behaviour, compares it with other securities, runs simulations, sees separate 1–5 session and 6–20 session liquidity-stress estimates, examines the factors behind those estimates, and checks whether the models have historically been reliable.
+
+The final interface should combine the analytical density of a professional quantitative research terminal with the multi-panel usability of a professional financial workstation.
+
+Do not reduce the project to a simple stock dashboard.
+
+Do not sacrifice mathematical correctness for visual appearance.
+
+Do not sacrifice research validation for impressive-looking prediction cards.
+
+Build the strongest honest, working implementation possible within the stated time and resources.

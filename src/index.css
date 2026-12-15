@@ -1,0 +1,48 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --bg-terminal: #04070c;
+    --bg-panel: #080c12;
+    --bg-panel-header: #060a0f;
+    --bg-panel-elevated: #0d141f;
+    --border-hairline: #162231;
+    --border-active: #0ea5e9;
+    --text-primary: #e2e8f0;
+    --text-secondary: #94a3b8;
+    --text-muted: #64748b;
+  }
+
+  html,
+  body {
+    background-color: var(--bg-terminal);
+    color: var(--text-primary);
+    font-family: 'DM Sans', system-ui, -apple-system, sans-serif;
+    letter-spacing: 0.005em;
+    font-size: 13px;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+  }
+
+  .font-mono, code, pre, .tabular-nums {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Razor-thin terminal scrollbars */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+::-webkit-scrollbar-track {
+  background: #04070c;
+}
+::-webkit-scrollbar-thumb {
+  background: #1b2838;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #2c4059;
+}
