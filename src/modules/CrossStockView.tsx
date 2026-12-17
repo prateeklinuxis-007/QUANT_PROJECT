@@ -15,10 +15,18 @@ export const CrossStockView: React.FC<CrossStockViewProps> = ({ universe, onSele
   ]);
   const [metric, setMetric] = useState<string>('liquidityScore');
   const [data, setData] = useState<any>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = () => {
+    if (selectedSymbols.length < 2) return;
+    setError(null);
+    apiGet(`/api/crossstock?symbols=${selectedSymbols.join(',')}&metric=${metric}`)
+      .then(setData)
+      .catch((err: any) => setError(err?.message ?? 'Failed to load cross-stock comparison'));
+  };
 
   useEffect(() => {
-    if (selectedSymbols.length < 2) return;
-    apiGet(`/api/crossstock?symbols=${selectedSymbols.join(',')}&metric=${metric}`).then(setData);
+    load();
   }, [selectedSymbols, metric]);
 
   const toggleSymbol = (sym: string) => {
@@ -33,8 +41,19 @@ export const CrossStockView: React.FC<CrossStockViewProps> = ({ universe, onSele
     );
   };
 
+  if (error) {
+    return (
+      <div className="p-4 border border-red-800/60 bg-red-950/30 rounded-lg text-xs text-red-200 flex items-center justify-between gap-3">
+        <span>Unable to load cross-stock comparison: {error}</span>
+        <button onClick={load} className="px-3 py-1.5 bg-red-900/50 hover:bg-red-800/60 border border-red-700/60 rounded text-xs whitespace-nowrap">
+          Retry
+        </button>
+      </div>
+    );
+  }
+
   if (!data) {
-    return <div className="p-4 text-xs font-mono text-slate-400">Loading Cross-Stock Quantitative Analysis...</div>;
+    return <div className="p-4 text-xs text-slate-400">Loading cross-stock quantitative analysis...</div>;
   }
 
   return (
@@ -179,7 +198,16 @@ export const CrossStockView: React.FC<CrossStockViewProps> = ({ universe, onSele
             { key: 'liquidityScore', label: 'Liq Score', align: 'right', sortValue: (r: any) => r.liquidityScore, render: (r: any) => r.liquidityScore.toFixed(1) },
             { key: 'realisedVol20Pct', label: 'RV 20d %', align: 'right', sortValue: (r: any) => r.realisedVol20Pct, render: (r: any) => `${r.realisedVol20Pct}%` },
             { key: 'garchVolPct', label: 'GARCH %', align: 'right', sortValue: (r: any) => r.garchVolPct, render: (r: any) => `${r.garchVolPct}%` },
-            { key: 'turnoverCr', label: 'Turn (Cr)', align: 'right', sortValue: (r: any) => r.turnoverCr, render: (r: any) => r.turnoverCr.toFixed(1) },
+            {
+              key: 'turnoverCr',
+              label: 'Turnover',
+              align: 'right',
+              sortValue: (r: any) => r.turnoverCr,
+              render: (r: any) =>
+                r.currency === 'USD'
+                  ? `$${(r.turnoverCr * 10).toFixed(1)}M`
+                  : `₹${r.turnoverCr.toFixed(1)}Cr`,
+            },
             { key: 'shortStressProb', label: '1–5d Prob', align: 'right', sortValue: (r: any) => r.shortStressProb ?? 0, render: (r: any) => (r.shortStressProb != null ? `${(r.shortStressProb * 100).toFixed(1)}%` : '—') },
             { key: 'mediumStressProb', label: '6–20d Prob', align: 'right', sortValue: (r: any) => r.mediumStressProb ?? 0, render: (r: any) => (r.mediumStressProb != null ? `${(r.mediumStressProb * 100).toFixed(1)}%` : '—') },
           ]}

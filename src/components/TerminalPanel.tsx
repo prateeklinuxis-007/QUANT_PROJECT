@@ -45,80 +45,79 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
       onDragStart={onDragStart}
       onDragOver={onDragOver}
       onDrop={onDrop}
-      className={`bg-[#080c12] border border-[#162231] flex flex-col ${
-        fullscreen ? 'fixed inset-2 z-50 shadow-2xl border-[#253a54]' : ''
+      className={`bg-[#0f1623] border border-slate-800/90 rounded-lg flex flex-col overflow-hidden ${
+        fullscreen ? 'fixed inset-3 z-50 shadow-2xl border-slate-700' : ''
       } ${className}`}
     >
-      <div className="flex items-center justify-between gap-2 px-2.5 py-1 border-b border-[#162231] bg-[#060a0f] min-h-[28px]">
-        <div className="flex items-center gap-1.5 min-w-0">
+      <div className="flex items-center justify-between gap-3 px-4 py-2.5 border-b border-slate-800/80 bg-[#0c121d] min-h-[40px]">
+        <div className="flex items-center gap-2 min-w-0">
           {draggable && !fullscreen && (
-            <span className="text-slate-600 hover:text-slate-400 cursor-grab shrink-0" title="Drag panel to reorder">
-              <Move className="w-3 h-3" />
+            <span className="text-slate-500 hover:text-slate-300 cursor-grab shrink-0" title="Drag card to reorder">
+              <Move className="w-3.5 h-3.5" />
             </span>
           )}
-          <span className="text-[11px] font-mono text-amber-500/80 select-none shrink-0">::</span>
-          <div className="flex items-baseline gap-2 min-w-0">
-            <h3 className="text-[11px] font-mono font-semibold uppercase tracking-wider text-slate-200 truncate">
+          <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 min-w-0">
+            <h3 className="text-xs font-display font-semibold text-slate-100 truncate">
               {title}
             </h3>
             {subtitle && (
-              <span className="hidden xl:inline text-[10px] font-mono text-slate-500 truncate">
+              <span className="hidden xl:inline text-[11px] text-slate-400 truncate">
                 {subtitle}
               </span>
             )}
           </div>
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           {rightControls}
           {onExportCsv && (
             <button
               onClick={onExportCsv}
-              className="p-0.5 text-slate-500 hover:text-teal-300 transition-colors"
+              className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-teal-300 transition-colors"
               title="Export CSV"
             >
-              <Download className="w-3 h-3" />
+              <Download className="w-3.5 h-3.5" />
             </button>
           )}
           {onToggleSpan && !fullscreen && (
             <button
               onClick={onToggleSpan}
-              className={`p-0.5 transition-colors ${spanWide ? 'text-amber-400' : 'text-slate-500 hover:text-slate-200'}`}
-              title={spanWide ? 'Reset panel width' : 'Expand panel width (2x)'}
+              className={`p-1 rounded hover:bg-slate-800 transition-colors ${spanWide ? 'text-teal-400' : 'text-slate-400 hover:text-slate-200'}`}
+              title={spanWide ? 'Reset card width' : 'Expand card width'}
             >
-              <Columns className="w-3 h-3" />
+              <Columns className="w-3.5 h-3.5" />
             </button>
           )}
           <button
             onClick={() => setFullscreen((f) => !f)}
-            className="p-0.5 text-slate-500 hover:text-slate-100 transition-colors"
+            className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-100 transition-colors"
             title={fullscreen ? 'Exit full-screen' : 'Full-screen'}
           >
-            {fullscreen ? <Minimize2 className="w-3 h-3" /> : <Maximize2 className="w-3 h-3" />}
+            {fullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
           </button>
           {!fullscreen && (
             <button
               onClick={() => setCollapsed((c) => !c)}
-              className="p-0.5 text-slate-500 hover:text-slate-100 transition-colors"
+              className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-100 transition-colors"
               title={collapsed ? 'Expand' : 'Collapse'}
             >
-              {collapsed ? <ChevronDown className="w-3 h-3" /> : <ChevronUp className="w-3 h-3" />}
+              {collapsed ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
             </button>
           )}
           {onRemove && !fullscreen && (
             <button
               onClick={onRemove}
-              className="p-0.5 text-slate-500 hover:text-red-400 transition-colors"
-              title="Close panel"
+              className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-red-400 transition-colors"
+              title="Close card"
             >
-              <X className="w-3 h-3" />
+              <X className="w-3.5 h-3.5" />
             </button>
           )}
         </div>
       </div>
 
       {!collapsed && (
-        <div className={`${noPadding ? 'p-0' : 'p-2'} flex-1 overflow-auto`}>{children}</div>
+        <div className={`${noPadding ? 'p-0' : 'p-3.5'} flex-1 overflow-auto`}>{children}</div>
       )}
     </div>
   );
@@ -126,7 +125,7 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
   if (fullscreen) {
     return (
       <>
-        <div className="fixed inset-0 bg-black/85 z-40" onClick={() => setFullscreen(false)} />
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-xs z-40" onClick={() => setFullscreen(false)} />
         {panelBody}
       </>
     );

@@ -44,6 +44,7 @@ interface WorkspaceHubViewProps {
   accessToken: string | null;
   userEmail: string | null;
   onAuthExpired: () => void;
+  onConnectGoogle?: () => void;
 }
 
 interface PendingConfirm {
@@ -87,8 +88,11 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
   accessToken,
   userEmail,
   onAuthExpired,
+  onConnectGoogle,
 }) => {
-  const [activeTab, setActiveTab] = useState<'docs' | 'tasks' | 'gmail' | 'cloud'>('docs');
+  const [activeTab, setActiveTab] = useState<'docs' | 'tasks' | 'gmail' | 'cloud'>(() =>
+    accessToken ? 'docs' : 'cloud'
+  );
   const [stockSnap, setStockSnap] = useState<any>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [bannerSuccess, setBannerSuccess] = useState<string | null>(null);
@@ -596,6 +600,33 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({
           <button onClick={() => setBannerSuccess(null)} className="text-emerald-300 hover:text-white">
             <X className="w-3.5 h-3.5" />
           </button>
+        </div>
+      )}
+
+      {!accessToken && activeTab !== 'cloud' && (
+        <div className="bg-slate-900/80 border border-slate-800 rounded-lg p-5 flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1">
+            <h3 className="text-sm font-semibold text-slate-100">Google Workspace Not Connected</h3>
+            <p className="text-xs text-slate-400">
+              You are signed in with your Syantex account. Connect Google Workspace OAuth to access Docs, Tasks, and Gmail, or use Personal Research Notes immediately.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            {onConnectGoogle && (
+              <button
+                onClick={onConnectGoogle}
+                className="px-4 py-2 bg-teal-600 hover:bg-teal-500 text-white text-xs font-medium rounded-md whitespace-nowrap"
+              >
+                Connect Google Workspace
+              </button>
+            )}
+            <button
+              onClick={() => setActiveTab('cloud')}
+              className="px-4 py-2 border border-slate-700 hover:border-slate-500 text-slate-200 text-xs font-medium rounded-md whitespace-nowrap"
+            >
+              Open Research Notes
+            </button>
+          </div>
         </div>
       )}
 

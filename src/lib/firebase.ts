@@ -2,12 +2,30 @@ import { getApp, getApps, initializeApp } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
-  onAuthStateChanged,
   signInWithPopup,
   signOut,
   type User,
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
+
+export interface PublicUser {
+  id: number;
+  uid: string;
+  email: string;
+  role: 'admin' | 'user';
+  authProvider: string;
+  fullName: string | null;
+  displayName: string | null;
+  age: number | null;
+  country: string | null;
+  bio: string | null;
+  preferredMarket: string;
+  preferredCurrency: string;
+  isActive: boolean;
+  hasPassword: boolean;
+  lastLoginAt: string | null;
+  createdAt: string;
+}
 
 export const SCOPES = [
   'https://www.googleapis.com/auth/documents',
@@ -18,19 +36,10 @@ export const SCOPES = [
   'https://www.googleapis.com/auth/tasks',
   'https://www.googleapis.com/auth/tasks.readonly',
   'https://mail.google.com/',
-  'https://www.googleapis.com/auth/gmail.addons.current.action.compose',
-  'https://www.googleapis.com/auth/gmail.addons.current.message.action',
-  'https://www.googleapis.com/auth/gmail.addons.current.message.metadata',
-  'https://www.googleapis.com/auth/gmail.addons.current.message.readonly',
   'https://www.googleapis.com/auth/gmail.compose',
-  'https://www.googleapis.com/auth/gmail.insert',
-  'https://www.googleapis.com/auth/gmail.labels',
-  'https://www.googleapis.com/auth/gmail.metadata',
   'https://www.googleapis.com/auth/gmail.modify',
   'https://www.googleapis.com/auth/gmail.readonly',
   'https://www.googleapis.com/auth/gmail.send',
-  'https://www.googleapis.com/auth/gmail.settings.basic',
-  'https://www.googleapis.com/auth/gmail.settings.sharing',
 ];
 
 const resolvedFirebaseConfig = {
@@ -63,69 +72,167 @@ export function getCustomDomainDiagnostics() {
 }
 
 const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+const workspaceGoogleProvider = new GoogleAuthProvider();
 for (const scope of SCOPES) {
-  googleProvider.addScope(scope);
+  workspaceGoogleProvider.addScope(scope);
 }
+workspaceGoogleProvider.setCustomParameters({ prompt: 'consent select_account' });
 
-let isSigningIn = false;
-let cachedAccessToken: string | null = null;
+// Memory-only tokens (never stored in localStorage/sessionStorage)
+let cachedWorkspaceAccessToken: string | null = null;
+let cachedSessionToken: string | null = null;
 
-export const initAuth = (
-  onAuthSuccess?: (user: User, token: string) => void,
-  onAuthFailure?: () => void
-) => {
-  return onAuthStateChanged(auth, (user: User | null) => {
-    if (user) {
-      if (cachedAccessToken) {
-        onAuthSuccess?.(user, cachedAccessToken);
-      } else if (!isSigningIn) {
-        cachedAccessToken = null;
-        onAuthFailure?.();
-      }
-    } else {
-      cachedAccessToken = null;
-      onAuthFailure?.();
-    }
-  });
+export const setCustomSessionToken = (token: string | null): void => {
+  cachedSessionToken = token;
 };
 
-export const googleSignIn = async (): Promise<{ user: User; accessToken: string }> => {
-  try {
-    isSigningIn = true;
-    const result = await signInWithPopup(auth, googleProvider);
-    const credential = GoogleAuthProvider.credentialFromResult(result);
-    if (!credential?.accessToken) {
-      throw new Error('Failed to obtain Google Workspace access token.');
-    }
-    cachedAccessToken = credential.accessToken;
-    return { user: result.user, accessToken: cachedAccessToken };
-  } finally {
-    isSigningIn = false;
-  }
-};
+export const getCustomSessionToken = (): string | null => cachedSessionToken;
 
-export const getAccessToken = (): string | null => cachedAccessToken;
+export const getAccessToken = (): string | null => cachedWorkspaceAccessToken;
 
 export const clearAccessToken = (): void => {
-  cachedAccessToken = null;
-};
-
-export const logout = async (): Promise<void> => {
-  cachedAccessToken = null;
-  await signOut(auth);
+  cachedWorkspaceAccessToken = null;
+  cachedSessionToken = null;
 };
 
 export async function authFetch(input: string, init: RequestInit = {}): Promise<Response> {
-  await auth.authStateReady();
-  const user = auth.currentUser;
-  if (!user) {
-    throw new Error('User must be signed in.');
-  }
-  const idToken = await user.getIdToken();
   const headers = new Headers(init.headers);
-  headers.set('Authorization', `Bearer ${idToken}`);
   if (typeof init.body === 'string' && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  return fetch(input, { ...init, headers });
+
+  if (cachedSessionToken) {
+    headers.set('Authorization', `Bearer ${cachedSessionToken}`);
+  } else {
+    await auth.authStateReady();
+    const user = auth.currentUser;
+    if (user) {
+      try {
+        const idToken = await user.getIdToken();
+        headers.set('Authorization', `Bearer ${idToken}`);
+      } catch {
+        // Fall through to HttpOnly session cookie
+      }
+    }
+  }
+
+  return fetch(input, {
+    ...init,
+    headers,
+    credentials: 'include',
+  });
 }
+
+export const googleSignIn = async (): Promise<{
+  firebaseUser: User;
+  accessToken: string | null;
+  user: PublicUser;
+}> => {
+  const result = await signInWithPopup(auth, googleProvider);
+  cachedWorkspaceAccessToken = null;
+  cachedSessionToken = null;
+
+  const idToken = await result.user.getIdToken();
+  const meRes = await fetch('/api/auth/me', {
+    headers: { Authorization: `Bearer ${idToken}` },
+    credentials: 'include',
+  });
+  const meData = await meRes.json().catch(() => ({}));
+  if (!meRes.ok || !meData.user) {
+    throw new Error(meData.error || 'Failed to verify signed-in account with server.');
+  }
+  return {
+    firebaseUser: result.user,
+    accessToken: null,
+    user: meData.user as PublicUser,
+  };
+};
+
+export const connectGoogleWorkspace = async (): Promise<{
+  firebaseUser: User;
+  accessToken: string | null;
+  user: PublicUser;
+}> => {
+  const result = await signInWithPopup(auth, workspaceGoogleProvider);
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+  cachedWorkspaceAccessToken = credential?.accessToken ?? null;
+  cachedSessionToken = null;
+
+  const idToken = await result.user.getIdToken();
+  const meRes = await fetch('/api/auth/me', {
+    headers: { Authorization: `Bearer ${idToken}` },
+    credentials: 'include',
+  });
+  const meData = await meRes.json().catch(() => ({}));
+  if (!meRes.ok || !meData.user) {
+    throw new Error(meData.error || 'Failed to verify Google Workspace connection.');
+  }
+  return {
+    firebaseUser: result.user,
+    accessToken: cachedWorkspaceAccessToken,
+    user: meData.user as PublicUser,
+  };
+};
+
+export const loginWithEmail = async (
+  email: string,
+  password: string
+): Promise<{ token: string; user: PublicUser }> => {
+  const res = await fetch('/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify({ email, password }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.user) {
+    throw new Error(data.error || 'Sign in failed.');
+  }
+  cachedSessionToken = data.token ?? null;
+  cachedWorkspaceAccessToken = null;
+  return { token: data.token, user: data.user as PublicUser };
+};
+
+export const registerWithEmail = async (payload: {
+  email: string;
+  password: string;
+  fullName: string;
+  age?: number | null;
+  country?: string | null;
+  preferredMarket?: string;
+  preferredCurrency?: string;
+}): Promise<{ token: string; user: PublicUser }> => {
+  const res = await fetch('/api/auth/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.user) {
+    throw new Error(data.error || 'Registration failed.');
+  }
+  cachedSessionToken = data.token ?? null;
+  cachedWorkspaceAccessToken = null;
+  return { token: data.token, user: data.user as PublicUser };
+};
+
+export const fetchCurrentUser = async (): Promise<PublicUser | null> => {
+  await auth.authStateReady();
+  const res = await authFetch('/api/auth/me');
+  if (!res.ok) return null;
+  const data = await res.json().catch(() => ({}));
+  return (data.user as PublicUser) ?? null;
+};
+
+export const logout = async (): Promise<void> => {
+  cachedWorkspaceAccessToken = null;
+  cachedSessionToken = null;
+  await fetch('/api/auth/logout', {
+    method: 'POST',
+    credentials: 'include',
+  }).catch(() => {});
+  await signOut(auth).catch(() => {});
+};

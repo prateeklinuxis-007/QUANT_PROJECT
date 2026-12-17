@@ -13,9 +13,13 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({ universe, onSelect
   const [lists, setLists] = useState<any[]>([]);
   const [newName, setNewName] = useState('');
   const [addSymbolMap, setAddSymbolMap] = useState<Record<string, string>>({});
+  const [error, setError] = useState<string | null>(null);
 
   const load = () => {
-    apiGet('/api/watchlists').then(setLists);
+    setError(null);
+    apiGet('/api/watchlists')
+      .then(setLists)
+      .catch((err: any) => setError(err?.message ?? 'Failed to load watchlists'));
   };
 
   useEffect(() => {
@@ -25,30 +29,54 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({ universe, onSelect
   const createList = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newName.trim()) return;
-    await apiPost('/api/watchlists', { name: newName.trim(), symbols: ['RELIANCE', 'TCS'] });
-    setNewName('');
-    load();
+    try {
+      await apiPost('/api/watchlists', { name: newName.trim(), symbols: ['RELIANCE', 'TCS'] });
+      setNewName('');
+      load();
+    } catch (err: any) {
+      setError(err?.message ?? 'Failed to create watchlist');
+    }
   };
 
   const addSymbol = async (wl: any) => {
     const sym = addSymbolMap[wl.id] || 'INFY';
     if (wl.symbols.includes(sym)) return;
-    await apiPut(`/api/watchlists/${wl.id}`, { symbols: [...wl.symbols, sym] });
-    load();
+    try {
+      await apiPut(`/api/watchlists/${wl.id}`, { symbols: [...wl.symbols, sym] });
+      load();
+    } catch (err: any) {
+      setError(err?.message ?? 'Failed to add symbol');
+    }
   };
 
   const removeSymbol = async (wl: any, sym: string) => {
-    await apiPut(`/api/watchlists/${wl.id}`, { symbols: wl.symbols.filter((s: string) => s !== sym) });
-    load();
+    try {
+      await apiPut(`/api/watchlists/${wl.id}`, { symbols: wl.symbols.filter((s: string) => s !== sym) });
+      load();
+    } catch (err: any) {
+      setError(err?.message ?? 'Failed to remove symbol');
+    }
   };
 
   const deleteList = async (id: string) => {
-    await apiDelete(`/api/watchlists/${id}`);
-    load();
+    try {
+      await apiDelete(`/api/watchlists/${id}`);
+      load();
+    } catch (err: any) {
+      setError(err?.message ?? 'Failed to delete watchlist');
+    }
   };
 
   return (
     <div className="p-3 space-y-3">
+      {error && (
+        <div className="p-3 border border-red-800/60 bg-red-950/30 rounded-lg text-xs text-red-200 flex items-center justify-between">
+          <span>{error}</span>
+          <button onClick={load} className="px-2.5 py-1 bg-red-900/50 hover:bg-red-800/60 border border-red-700/60 rounded text-xs">
+            Retry
+          </button>
+        </div>
+      )}
       <form onSubmit={createList} className="bg-[#101622] border border-[#1e293b] px-3 py-2 flex items-center gap-2">
         <input
           type="text"
@@ -144,9 +172,13 @@ export const AlertCentreView: React.FC<AlertCentreViewProps> = ({
 }) => {
   const [alerts, setAlerts] = useState<any[]>([]);
   const [severityFilter, setSeverityFilter] = useState<string>('all');
+  const [error, setError] = useState<string | null>(null);
 
   const load = () => {
-    apiGet('/api/alerts').then(setAlerts);
+    setError(null);
+    apiGet('/api/alerts')
+      .then(setAlerts)
+      .catch((err: any) => setError(err?.message ?? 'Failed to load alerts'));
   };
 
   useEffect(() => {
@@ -154,19 +186,35 @@ export const AlertCentreView: React.FC<AlertCentreViewProps> = ({
   }, []);
 
   const acknowledge = async (id: string) => {
-    await apiPost(`/api/alerts/${encodeURIComponent(id)}/ack`);
-    load();
+    try {
+      await apiPost(`/api/alerts/${encodeURIComponent(id)}/ack`);
+      load();
+    } catch (err: any) {
+      setError(err?.message ?? 'Failed to acknowledge alert');
+    }
   };
 
   const recompute = async () => {
-    const res = await apiPost('/api/alerts/recompute');
-    setAlerts(res);
+    try {
+      const res = await apiPost('/api/alerts/recompute');
+      setAlerts(res);
+    } catch (err: any) {
+      setError(err?.message ?? 'Failed to re-evaluate alert rules');
+    }
   };
 
   const filtered = severityFilter === 'all' ? alerts : alerts.filter((a) => a.severity === severityFilter);
 
   return (
     <div className="p-3 space-y-3">
+      {error && (
+        <div className="p-3 border border-red-800/60 bg-red-950/30 rounded-lg text-xs text-red-200 flex items-center justify-between">
+          <span>{error}</span>
+          <button onClick={load} className="px-2.5 py-1 bg-red-900/50 hover:bg-red-800/60 border border-red-700/60 rounded text-xs">
+            Retry
+          </button>
+        </div>
+      )}
       <div className="bg-[#101622] border border-[#1e293b] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-1.5">
           {['all', 'critical', 'warning', 'info'].map((sev) => (

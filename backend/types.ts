@@ -17,6 +17,8 @@ export type ModuleId =
   | 'integrations'
   | 'workflows'
   | 'workspace'
+  | 'account'
+  | 'admin'
   | 'settings';
 
 export type LiquidityCategory =

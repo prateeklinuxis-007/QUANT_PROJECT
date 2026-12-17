@@ -5,17 +5,25 @@ import { TerminalPanel } from '../components/TerminalPanel';
 
 interface WorkflowCentreViewProps {
   onPipelineFinished: () => void;
+  userRole?: 'admin' | 'user';
 }
 
-export const WorkflowCentreView: React.FC<WorkflowCentreViewProps> = ({ onPipelineFinished }) => {
+export const WorkflowCentreView: React.FC<WorkflowCentreViewProps> = ({
+  onPipelineFinished,
+  userRole = 'user',
+}) => {
   const [data, setData] = useState<any>(null);
+  const [error, setError] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
   const [mcpTool, setMcpTool] = useState('get_stock_liquidity_summary');
   const [mcpSymbol, setMcpSymbol] = useState('RELIANCE');
   const [mcpResult, setMcpResult] = useState<any>(null);
 
   const load = () => {
-    apiGet('/api/workflows').then(setData);
+    setError(null);
+    apiGet('/api/workflows')
+      .then(setData)
+      .catch((err: any) => setError(err?.message ?? 'Failed to load workflow logs'));
   };
 
   useEffect(() => {
@@ -24,18 +32,26 @@ export const WorkflowCentreView: React.FC<WorkflowCentreViewProps> = ({ onPipeli
 
   const runPipeline = async (fetchMarketData: boolean) => {
     setRunning(true);
+    setError(null);
     try {
       await apiPost('/api/workflows/run', { triggerType: 'manual', fetchMarketData });
       load();
       onPipelineFinished();
+    } catch (err: any) {
+      setError(err?.message ?? 'Workflow execution failed');
     } finally {
       setRunning(false);
     }
   };
 
   const testMcp = async () => {
-    const res = await apiPost('/api/mcp/call', { name: mcpTool, arguments: { symbol: mcpSymbol } });
-    setMcpResult(res);
+    try {
+      setError(null);
+      const res = await apiPost('/api/mcp/call', { name: mcpTool, arguments: { symbol: mcpSymbol } });
+      setMcpResult(res);
+    } catch (err: any) {
+      setError(err?.message ?? 'MCP tool call failed');
+    }
   };
 
   const downloadN8n = () => {
@@ -49,26 +65,49 @@ export const WorkflowCentreView: React.FC<WorkflowCentreViewProps> = ({ onPipeli
     URL.revokeObjectURL(url);
   };
 
+  if (error && !data) {
+    return (
+      <div className="p-4 border border-red-800/60 bg-red-950/30 rounded-lg text-xs text-red-200 flex items-center justify-between gap-3">
+        <span>Unable to load workflows: {error}</span>
+        <button onClick={load} className="px-3 py-1.5 bg-red-900/50 hover:bg-red-800/60 border border-red-700/60 rounded text-xs whitespace-nowrap">
+          Retry
+        </button>
+      </div>
+    );
+  }
+
   if (!data) {
-    return <div className="p-4 text-xs font-mono text-slate-400">Loading Agent Workflow Centre...</div>;
+    return <div className="p-4 text-xs text-slate-400">Loading workflow centre...</div>;
   }
 
   return (
     <div className="p-3 space-y-3">
+      {error && (
+        <div className="p-3 border border-red-800/60 bg-red-950/30 rounded-lg text-xs text-red-200 flex items-center justify-between">
+          <span>{error}</span>
+          <button onClick={() => setError(null)} className="underline text-xs">Dismiss</button>
+        </div>
+      )}
       <div className="bg-[#101622] border border-[#1e293b] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
         <div>
-          <span className="font-semibold text-slate-100">Multi-Role Deterministic Pipeline (LangGraph Roles + n8n + MCP)</span>
-          <span className="text-slate-400 ml-2">5 coordinated agent roles executing deterministic TypeScript/SQLite tools</span>
+          <span className="font-semibold text-slate-100">Multi-Role Quantitative Pipeline (n8n + MCP)</span>
+          <span className="text-slate-400 ml-2">5 coordinated pipeline stages executing deterministic market tools</span>
         </div>
         <div className="flex items-center gap-2">
-          <button
-            onClick={() => runPipeline(false)}
-            disabled={running}
-            className="flex items-center gap-1 px-3 py-1.5 bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white rounded-sm"
-          >
-            <Play className="w-3.5 h-3.5" />
-            {running ? 'Running Pipeline...' : 'Run Full Agent Pipeline (Local Data)'}
-          </button>
+          {userRole === 'admin' ? (
+            <button
+              onClick={() => runPipeline(false)}
+              disabled={running}
+              className="flex items-center gap-1 px-3 py-1.5 bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white rounded-sm"
+            >
+              <Play className="w-3.5 h-3.5" />
+              {running ? 'Running Pipeline...' : 'Run Full Agent Pipeline (Local Data)'}
+            </button>
+          ) : (
+            <span className="text-[11px] text-slate-400 px-2 py-1 border border-[#1e293b]">
+              Pipeline triggers restricted to Admin
+            </span>
+          )}
           <button
             onClick={downloadN8n}
             className="flex items-center gap-1 px-3 py-1.5 border border-[#1e293b] hover:border-teal-500 text-slate-200 rounded-sm"

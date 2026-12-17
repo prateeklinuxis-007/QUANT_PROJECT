@@ -11,19 +11,38 @@ interface LiquidityDeskViewProps {
 export const LiquidityDeskView: React.FC<LiquidityDeskViewProps> = ({ onSelectSymbol }) => {
   const [data, setData] = useState<any>(null);
   const [selectedRow, setSelectedRow] = useState<any>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadLiquidity = () => {
+    setError(null);
+    apiGet('/api/liquidity/universe')
+      .then((res) => {
+        setData(res);
+        if (res.securities?.length > 0) {
+          const sorted = [...res.securities].sort((a, b) => b.liquidityScore - a.liquidityScore);
+          setSelectedRow(sorted[0]);
+        }
+      })
+      .catch((err) => setError(err?.message ?? 'Failed to load liquidity universe'));
+  };
 
   useEffect(() => {
-    apiGet('/api/liquidity/universe').then((res) => {
-      setData(res);
-      if (res.securities?.length > 0) {
-        const sorted = [...res.securities].sort((a, b) => b.liquidityScore - a.liquidityScore);
-        setSelectedRow(sorted[0]);
-      }
-    });
+    loadLiquidity();
   }, []);
 
+  if (error) {
+    return (
+      <div className="p-6">
+        <div className="rounded-xl border border-red-900/50 bg-red-950/20 p-4 text-sm text-red-200 flex items-center justify-between">
+          <span>{error}</span>
+          <button onClick={loadLiquidity} className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium">Retry</button>
+        </div>
+      </div>
+    );
+  }
+
   if (!data) {
-    return <div className="p-4 text-xs font-mono text-slate-400">Loading Liquidity Intelligence Engine...</div>;
+    return <div className="p-6 text-sm text-slate-400">Loading Liquidity Analytics...</div>;
   }
 
   const { methodology, securities } = data;

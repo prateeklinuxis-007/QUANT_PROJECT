@@ -10,13 +10,33 @@ interface MarketRegimesViewProps {
 
 export const MarketRegimesView: React.FC<MarketRegimesViewProps> = ({ symbol, dateRange }) => {
   const [data, setData] = useState<any>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = () => {
+    setError(null);
+    setData(null);
+    apiGet(`/api/regimes/${encodeURIComponent(symbol)}`)
+      .then(setData)
+      .catch((err: any) => setError(err?.message ?? 'Failed to load regime model'));
+  };
 
   useEffect(() => {
-    apiGet(`/api/regimes/${encodeURIComponent(symbol)}`).then(setData);
+    load();
   }, [symbol]);
 
+  if (error) {
+    return (
+      <div className="p-4 border border-red-800/60 bg-red-950/30 rounded-lg text-xs text-red-200 flex items-center justify-between gap-3">
+        <span>Unable to load regime analysis for {symbol}: {error}</span>
+        <button onClick={load} className="px-3 py-1.5 bg-red-900/50 hover:bg-red-800/60 border border-red-700/60 rounded text-xs whitespace-nowrap">
+          Retry
+        </button>
+      </div>
+    );
+  }
+
   if (!data) {
-    return <div className="p-4 text-xs font-mono text-slate-400">Fitting 3-State Gaussian HMM for {symbol}...</div>;
+    return <div className="p-4 text-xs text-slate-400">Fitting 3-state Gaussian HMM for {symbol}...</div>;
   }
 
   const combined = data.dates.map((date: string, i: number) => ({

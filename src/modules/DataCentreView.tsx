@@ -8,14 +8,17 @@ interface DataCentreViewProps {
   activeSymbol?: string;
   onSelectSymbol?: (sym: string) => void;
   onDataUpdated: () => void;
+  userRole?: 'admin' | 'user';
 }
 
 export const DataCentreView: React.FC<DataCentreViewProps> = ({
   activeSymbol = 'RELIANCE',
   onSelectSymbol,
   onDataUpdated,
+  userRole = 'user',
 }) => {
   const [data, setData] = useState<any>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [range, setRange] = useState<'1y' | '2y' | '5y'>('2y');
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -59,7 +62,10 @@ export const DataCentreView: React.FC<DataCentreViewProps> = ({
   const [newsItems, setNewsItems] = useState<any[]>([]);
 
   const loadStatus = () => {
-    apiGet('/api/data/status').then(setData);
+    setLoadError(null);
+    apiGet('/api/data/status')
+      .then(setData)
+      .catch((err: any) => setLoadError(err?.message ?? 'Failed to load data status'));
   };
 
   const loadNews = (sym: string) => {
@@ -97,7 +103,7 @@ export const DataCentreView: React.FC<DataCentreViewProps> = ({
   const handleAiAcquire = async () => {
     if (!aiInstruction.trim()) return;
     setBusy(true);
-    setStatusMsg('AI Autonomous Scraper is discovering, fetching, validating, and ingesting into SQLite...');
+    setStatusMsg('Acquiring, validating, and ingesting market data into the database...');
     try {
       const res = await apiPost('/api/data/ai-acquire', {
         instruction: aiInstruction,
@@ -231,7 +237,7 @@ export const DataCentreView: React.FC<DataCentreViewProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
     setBusy(true);
-    setStatusMsg(`Parsing CSV (${file.name}) and updating SQLite...`);
+    setStatusMsg(`Parsing CSV (${file.name}) and updating market database...`);
     try {
       const csvText = await file.text();
       const res = await apiPost('/api/data/upload-bhavcopy', { csvText });
@@ -260,8 +266,19 @@ export const DataCentreView: React.FC<DataCentreViewProps> = ({
     }
   };
 
+  if (loadError) {
+    return (
+      <div className="p-4 border border-red-800/60 bg-red-950/30 rounded-lg text-xs text-red-200 flex items-center justify-between gap-3">
+        <span>Unable to load Data Centre status: {loadError}</span>
+        <button onClick={loadStatus} className="px-3 py-1.5 bg-red-900/50 hover:bg-red-800/60 border border-red-700/60 rounded text-xs whitespace-nowrap">
+          Retry
+        </button>
+      </div>
+    );
+  }
+
   if (!data) {
-    return <div className="p-4 text-xs font-mono text-slate-400">Loading Data & AI Acquisition Centre...</div>;
+    return <div className="p-4 text-xs text-slate-400">Loading Data &amp; Acquisition Centre...</div>;
   }
 
   const { audit, runs } = data;
@@ -304,14 +321,20 @@ export const DataCentreView: React.FC<DataCentreViewProps> = ({
             <option value="2y">2Y EOD</option>
             <option value="5y">5Y EOD</option>
           </select>
-          <button
-            onClick={handleRefreshUniverse}
-            disabled={busy}
-            className="flex items-center gap-1.5 px-2.5 py-1 bg-teal-600/80 hover:bg-teal-500 disabled:opacity-50 text-white font-semibold"
-          >
-            <RefreshCw className={`w-3 h-3 ${busy ? 'animate-spin' : ''}`} />
-            Sync All Active Equities (Global & NSE)
-          </button>
+          {userRole === 'admin' ? (
+            <button
+              onClick={handleRefreshUniverse}
+              disabled={busy}
+              className="flex items-center gap-1.5 px-2.5 py-1 bg-teal-600/80 hover:bg-teal-500 disabled:opacity-50 text-white font-semibold"
+            >
+              <RefreshCw className={`w-3 h-3 ${busy ? 'animate-spin' : ''}`} />
+              Sync All Active Equities (Global & NSE)
+            </button>
+          ) : (
+            <span className="px-2.5 py-1 border border-[#162231] text-slate-400">
+              Full-universe batch refresh is restricted to Admin
+            </span>
+          )}
           <label className="flex items-center gap-1.5 px-2.5 py-1 border border-[#162231] hover:border-teal-500 text-slate-200 cursor-pointer">
             <Upload className="w-3 h-3" />
             Upload NSE Bhavcopy CSV
@@ -325,12 +348,12 @@ export const DataCentreView: React.FC<DataCentreViewProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-1.5">
         <TerminalPanel
           className="lg:col-span-7"
-          title="AI Autonomous Data Scraper & Natural-Language Ingestion"
+          title="Autonomous Data Scraper & Natural-Language Ingestion"
           rightControls={<Bot className="w-3.5 h-3.5 text-amber-400" />}
         >
           <div className="space-y-2 text-xs">
             <p className="text-[11px] text-slate-400">
-              Describe any Global (NASDAQ/NYSE like MSFT, GOOGL, NVDA) or Indian (NSE/BSE like HAL, TRENT) companies, CSV URLs, or news datasets you need. The AI searches market feeds & Google News RSS, validates OHLCV, inserts into SQLite, and computes Liquidity/GARCH/HMM models automatically.
+              Describe any Global (NASDAQ/NYSE like MSFT, GOOGL, NVDA) or Indian (NSE/BSE like HAL, TRENT) companies, CSV URLs, or news datasets you need. The engine searches market feeds &amp; Google News RSS, validates OHLCV, stores rows in the database, and computes Liquidity/GARCH/HMM models automatically.
             </p>
             <div className="flex flex-col sm:flex-row gap-2">
               <textarea
@@ -553,7 +576,7 @@ export const DataCentreView: React.FC<DataCentreViewProps> = ({
               className="w-full bg-[#04070c] border border-[#162231] p-1.5 text-[10px] text-slate-200"
             />
             <button onClick={handleRawCsvIngest} disabled={busy || !rawCsvPaste.trim()} className="w-full py-1 border border-[#1d344d] bg-[#0a1420] hover:border-teal-400 text-teal-300 disabled:opacity-40">
-              Ingest Pasted CSV into SQLite
+              Ingest Pasted CSV into Database
             </button>
           </div>
         </TerminalPanel>
@@ -595,7 +618,10 @@ export const DataCentreView: React.FC<DataCentreViewProps> = ({
 
       {/* Row 3: Active Universe Coverage & Validation Issues */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-1.5">
-        <TerminalPanel title="Active Database Securities & Missing Session Audit" subtitle="Click Remove to delete any equity from SQLite">
+        <TerminalPanel
+          title="Active Database Securities & Missing Session Audit"
+          subtitle={userRole === 'admin' ? 'Admin can remove any equity from the universe' : 'Market coverage overview'}
+        >
           <DataTable
             rows={audit.symbolCoverage}
             pageSize={10}
@@ -612,7 +638,7 @@ export const DataCentreView: React.FC<DataCentreViewProps> = ({
                 label: '',
                 align: 'right',
                 render: (r: any) =>
-                  r.symbol !== '^NSEI' ? (
+                  userRole === 'admin' && r.symbol !== '^NSEI' ? (
                     <button onClick={() => handleRemoveSymbol(r.symbol)} className="text-slate-500 hover:text-red-400" title="Remove">
                       <Trash2 className="w-3 h-3" />
                     </button>

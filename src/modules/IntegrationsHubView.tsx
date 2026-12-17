@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   FileSpreadsheet,
   Globe,
+  KeyRound,
   Link2,
   Plus,
   RefreshCw,
@@ -25,21 +26,74 @@ interface Props {
   onAuthExpired: () => void;
 }
 
-const SAMPLE_GROWW_CSV = `Stock Name,Symbol,Exchange,Quantity,Avg Buy Price
-Microsoft Corp,MSFT,NASDAQ,12,412.50
-Alphabet Inc,GOOGL,NASDAQ,25,172.80
-Reliance Industries,RELIANCE,NSE,40,1295.00
-Tata Consultancy Services,TCS,NSE,18,3840.00`;
+type BrokerKeyId = 'zerodha' | 'upstox' | 'dhan' | 'groww' | 'finnhub' | 'alphavantage';
 
-const SAMPLE_ZERODHA_CSV = `Instrument,Qty.,Avg. cost,LTP,Cur. val,P&L
-INFY,35,1610.00,1742.50,60987.50,4637.50
-HDFCBANK,25,1680.00,1720.00,43000.00,1000.00
-NVDA,15,118.40,136.20,2043.00,267.00`;
+interface BrokerCardMeta {
+  id: BrokerKeyId;
+  name: string;
+  category: 'Indian Broker' | 'Market Data Feed';
+  subtitle: string;
+  fields: Array<{ key: string; label: string; placeholder: string; secret?: boolean }>;
+}
 
-const SAMPLE_MS_FORMS_CSV = `Stock,Exchange,Shares,Entry Price,Notes
-MSFT,NASDAQ,10,415.00,Microsoft Form Quantitative Core Pick
-GOOGL,NASDAQ,20,176.50,Cloud & AI Infrastructure Thesis
-TRENT,NSE,12,5680.00,High Retail Velocity Screen`;
+const BROKER_CARDS: BrokerCardMeta[] = [
+  {
+    id: 'zerodha',
+    name: 'Zerodha Kite Connect',
+    category: 'Indian Broker',
+    subtitle: 'Live equity holdings, day/net positions & available cash margins via Kite API v3.',
+    fields: [
+      { key: 'apiKey', label: 'Kite API Key', placeholder: 'Your Kite app api_key' },
+      { key: 'accessToken', label: 'Kite Access Token', placeholder: 'Daily session access_token', secret: true },
+    ],
+  },
+  {
+    id: 'upstox',
+    name: 'Upstox v2 API',
+    category: 'Indian Broker',
+    subtitle: 'Live demat holdings, intraday/MTF positions, funds & profile via Upstox v2.',
+    fields: [
+      { key: 'accessToken', label: 'Upstox Access Token', placeholder: 'Bearer access token from Upstox developer console', secret: true },
+    ],
+  },
+  {
+    id: 'dhan',
+    name: 'Dhan HQ v2',
+    category: 'Indian Broker',
+    subtitle: 'Live equity holdings, open positions & fund limits via Dhan HQ v2.',
+    fields: [
+      { key: 'clientId', label: 'Dhan Client ID', placeholder: 'Your 10-digit Dhan client ID' },
+      { key: 'accessToken', label: 'Dhan Access Token', placeholder: 'Dhan API JWT access token', secret: true },
+    ],
+  },
+  {
+    id: 'groww',
+    name: 'Groww Trade API',
+    category: 'Indian Broker',
+    subtitle: 'Live equity holdings, positions & margin balance via Groww OpenAPI.',
+    fields: [
+      { key: 'accessToken', label: 'Groww Access Token', placeholder: 'Groww API access token', secret: true },
+    ],
+  },
+  {
+    id: 'finnhub',
+    name: 'Finnhub Market Feed',
+    category: 'Market Data Feed',
+    subtitle: 'Verify your personal Finnhub token for real-time US equity quote checks.',
+    fields: [
+      { key: 'apiKey', label: 'Finnhub API Key', placeholder: 'Your Finnhub token', secret: true },
+    ],
+  },
+  {
+    id: 'alphavantage',
+    name: 'Alpha Vantage Feed',
+    category: 'Market Data Feed',
+    subtitle: 'Verify your personal Alpha Vantage key for global market quote checks.',
+    fields: [
+      { key: 'apiKey', label: 'Alpha Vantage API Key', placeholder: 'Your Alpha Vantage key', secret: true },
+    ],
+  },
+];
 
 export const IntegrationsHubView: React.FC<Props> = ({
   activeSymbol,
@@ -48,41 +102,58 @@ export const IntegrationsHubView: React.FC<Props> = ({
   onUniverseChanged,
   onAuthExpired,
 }) => {
-  const [subTab, setSubTab] = useState<'brokers' | 'microsoft' | 'webhooks' | 'adapters'>('brokers');
+  const [subTab, setSubTab] = useState<'brokers' | 'portfolio' | 'microsoft' | 'webhooks' | 'adapters'>('brokers');
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<any>(null);
   const [msg, setMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
 
-  // CSV Import State
-  const [importBroker, setImportBroker] = useState<'groww' | 'zerodha' | 'upstox' | 'ms_forms'>('groww');
-  const [csvText, setCsvText] = useState(SAMPLE_GROWW_CSV);
+  // Per-broker API form inputs (never prefilled with fake keys)
+  const [credInputs, setCredInputs] = useState<Record<BrokerKeyId, Record<string, string>>>({
+    zerodha: { apiKey: '', accessToken: '' },
+    upstox: { accessToken: '' },
+    dhan: { clientId: '', accessToken: '' },
+    groww: { accessToken: '' },
+    finnhub: { apiKey: '' },
+    alphavantage: { apiKey: '' },
+  });
+
+  // Zerodha Request Token -> Access Token Exchange helper
+  const [showKiteExchange, setShowKiteExchange] = useState(false);
+  const [kiteExchange, setKiteExchange] = useState({ apiKey: '', apiSecret: '', requestToken: '' });
+
+  // Live snapshot returned from the most recent live broker sync
+  const [liveSnapshot, setLiveSnapshot] = useState<{
+    broker: string;
+    profile?: any;
+    margins?: any;
+    positions?: any[];
+    marketFeedCheck?: any;
+  } | null>(null);
+
+  // CSV Import State (clean empty by default — zero dummy data)
+  const [importBroker, setImportBroker] = useState<'groww' | 'zerodha' | 'upstox' | 'dhan' | 'ms_forms'>('zerodha');
+  const [csvText, setCsvText] = useState('');
   const [replaceSameBroker, setReplaceSameBroker] = useState(false);
   const [autoIngestMissing, setAutoIngestMissing] = useState(true);
 
   // Manual Holding Form State
-  const [mBroker, setMBroker] = useState<'groww' | 'zerodha' | 'upstox' | 'ms_forms' | 'manual'>('groww');
-  const [mSymbol, setMSymbol] = useState('MSFT');
-  const [mExchange, setMExchange] = useState('NASDAQ');
-  const [mCurrency, setMCurrency] = useState('USD');
-  const [mQty, setMQty] = useState('10');
-  const [mAvgCost, setMAvgCost] = useState('415');
+  const [mBroker, setMBroker] = useState<'groww' | 'zerodha' | 'upstox' | 'dhan' | 'ms_forms' | 'manual'>('zerodha');
+  const [mSymbol, setMSymbol] = useState('');
+  const [mExchange, setMExchange] = useState('NSE');
+  const [mCurrency, setMCurrency] = useState('INR');
+  const [mQty, setMQty] = useState('');
+  const [mAvgCost, setMAvgCost] = useState('');
   const [mNotes, setMNotes] = useState('');
 
   // Webhook Form State
   const [hookType, setHookType] = useState<'n8n' | 'slack' | 'discord' | 'msteams' | 'ms_forms' | 'webhook'>('n8n');
-  const [hookLabel, setHookLabel] = useState('n8n Liquidity Stress Trigger');
+  const [hookLabel, setHookLabel] = useState('');
   const [hookUrl, setHookUrl] = useState('');
   const [hookScope, setHookScope] = useState('alerts_and_summary');
 
   const cloudFetch = async (url: string, options: RequestInit = {}) => {
-    let res: Response;
-    try {
-      res = await authFetch(url, options);
-    } catch {
-      onAuthExpired();
-      throw new Error('Authentication required. Please sign in again.');
-    }
+    const res = await authFetch(url, options);
     if (res.status === 401) {
       onAuthExpired();
       throw new Error('Session expired. Please sign in again.');
@@ -98,7 +169,7 @@ export const IntegrationsHubView: React.FC<Props> = ({
       const res = await cloudFetch('/api/integrations/overview');
       setData(res);
     } catch (err: any) {
-      setMsg({ type: 'err', text: err?.message ?? 'Failed to load integration hub' });
+      setMsg({ type: 'err', text: err?.message ?? 'Failed to load integrations hub' });
     } finally {
       setLoading(false);
     }
@@ -108,8 +179,108 @@ export const IntegrationsHubView: React.FC<Props> = ({
     loadOverview();
   }, []);
 
+  const handleSaveBrokerCreds = async (broker: BrokerKeyId) => {
+    const fields = credInputs[broker];
+    setBusyKey(`save_${broker}`);
+    setMsg(null);
+    try {
+      await cloudFetch('/api/integrations/credentials', {
+        method: 'POST',
+        body: JSON.stringify({
+          broker,
+          accountLabel: `${broker.toUpperCase()} Live`,
+          secrets: fields,
+        }),
+      });
+      setCredInputs((prev) => ({
+        ...prev,
+        [broker]: Object.fromEntries(Object.keys(prev[broker]).map((k) => [k, ''])),
+      }));
+      setMsg({
+        type: 'ok',
+        text: `${broker.toUpperCase()} credentials encrypted and saved. Click "Sync Live Data" to verify and fetch real data.`,
+      });
+      await loadOverview();
+    } catch (err: any) {
+      setMsg({ type: 'err', text: err?.message ?? 'Failed to save credentials' });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleZerodhaTokenExchange = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusyKey('kite_exchange');
+    setMsg(null);
+    try {
+      const res = await cloudFetch('/api/integrations/zerodha/exchange-token', {
+        method: 'POST',
+        body: JSON.stringify(kiteExchange),
+      });
+      setKiteExchange({ apiKey: '', apiSecret: '', requestToken: '' });
+      setShowKiteExchange(false);
+      setMsg({
+        type: 'ok',
+        text: `Zerodha Kite session generated for ${res.userName || res.userId}. You can now click "Sync Live Data".`,
+      });
+      await loadOverview();
+    } catch (err: any) {
+      setMsg({ type: 'err', text: err?.message ?? 'Zerodha token exchange failed' });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleSyncLiveBroker = async (broker: BrokerKeyId) => {
+    setBusyKey(`sync_${broker}`);
+    setMsg(null);
+    try {
+      const res = await cloudFetch(`/api/integrations/sync-live/${broker}`, { method: 'POST' });
+      if (res.marketFeedCheck) {
+        setLiveSnapshot({ broker, marketFeedCheck: res.marketFeedCheck });
+        setMsg({ type: 'ok', text: res.message || `${broker.toUpperCase()} live feed verified.` });
+      } else {
+        setLiveSnapshot({
+          broker,
+          profile: res.profile,
+          margins: res.margins,
+          positions: res.positions,
+        });
+        setMsg({
+          type: 'ok',
+          text: `Live sync complete from ${broker.toUpperCase()}: ${res.syncedHoldingsCount} holdings and ${(res.positions ?? []).length} open positions fetched.`,
+        });
+      }
+      await loadOverview();
+    } catch (err: any) {
+      setMsg({ type: 'err', text: err?.message ?? 'Live broker sync failed' });
+      await loadOverview();
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleDeleteBrokerCred = async (broker: BrokerKeyId) => {
+    setBusyKey(`del_${broker}`);
+    setMsg(null);
+    try {
+      await cloudFetch(`/api/integrations/credentials/${broker}`, { method: 'DELETE' });
+      if (liveSnapshot?.broker === broker) setLiveSnapshot(null);
+      setMsg({ type: 'ok', text: `Removed saved ${broker.toUpperCase()} credentials.` });
+      await loadOverview();
+    } catch (err: any) {
+      setMsg({ type: 'err', text: err?.message ?? 'Failed to remove credentials' });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const handleImportCsv = async () => {
-    setBusy(true);
+    if (!csvText.trim()) {
+      setMsg({ type: 'err', text: 'Paste or upload a real broker CSV statement first.' });
+      return;
+    }
+    setBusyKey('csv_import');
     setMsg(null);
     try {
       const res = await cloudFetch('/api/integrations/holdings/import-csv', {
@@ -123,24 +294,26 @@ export const IntegrationsHubView: React.FC<Props> = ({
       });
       const extra =
         res.ingestedIntoSlit?.length > 0
-          ? ` Auto-ingested into SLIT engine: ${res.ingestedIntoSlit.join(', ')}.`
+          ? ` Auto-ingested into market engine: ${res.ingestedIntoSlit.join(', ')}.`
           : '';
       setMsg({
         type: 'ok',
-        text: `Imported ${res.importedCount} ${importBroker.toUpperCase()} holdings into Cloud SQL.${extra}`,
+        text: `Imported ${res.importedCount} ${importBroker.toUpperCase()} holdings.${extra}`,
       });
+      setCsvText('');
       await loadOverview();
       if (res.ingestedIntoSlit?.length > 0) onUniverseChanged();
     } catch (err: any) {
       setMsg({ type: 'err', text: err?.message ?? 'CSV import failed' });
     } finally {
-      setBusy(false);
+      setBusyKey(null);
     }
   };
 
   const handleAddManualHolding = async (e: React.FormEvent) => {
     e.preventDefault();
-    setBusy(true);
+    if (!mSymbol.trim() || !mQty) return;
+    setBusyKey('manual_add');
     setMsg(null);
     try {
       await cloudFetch('/api/integrations/holdings/add', {
@@ -151,50 +324,37 @@ export const IntegrationsHubView: React.FC<Props> = ({
           exchange: mExchange,
           currency: mCurrency,
           quantity: Number(mQty),
-          avgCost: Number(mAvgCost),
+          avgCost: Number(mAvgCost || 0),
           notes: mNotes,
         }),
       });
-      setMsg({ type: 'ok', text: `Saved ${mSymbol.toUpperCase()} position (${mBroker.toUpperCase()}) in Cloud SQL.` });
+      setMsg({ type: 'ok', text: `Saved ${mSymbol.toUpperCase()} position (${mBroker.toUpperCase()}).` });
+      setMSymbol('');
+      setMQty('');
+      setMAvgCost('');
+      setMNotes('');
       await loadOverview();
     } catch (err: any) {
       setMsg({ type: 'err', text: err?.message ?? 'Failed to save position' });
     } finally {
-      setBusy(false);
+      setBusyKey(null);
     }
   };
 
   const handleDeleteHolding = async (id: number) => {
-    setBusy(true);
+    setBusyKey(`del_h_${id}`);
     try {
       await cloudFetch(`/api/integrations/holdings/${id}`, { method: 'DELETE' });
       await loadOverview();
     } catch (err: any) {
       setMsg({ type: 'err', text: err?.message ?? 'Failed to delete holding' });
     } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleSyncEnvBroker = async (broker: 'zerodha' | 'upstox') => {
-    setBusy(true);
-    setMsg(null);
-    try {
-      const res = await cloudFetch('/api/integrations/holdings/sync-env', {
-        method: 'POST',
-        body: JSON.stringify({ broker }),
-      });
-      setMsg({ type: 'ok', text: `Synced ${res.syncedCount} holdings live from ${broker.toUpperCase()} API.` });
-      await loadOverview();
-    } catch (err: any) {
-      setMsg({ type: 'err', text: err?.message ?? 'Live broker API sync unavailable' });
-    } finally {
-      setBusy(false);
+      setBusyKey(null);
     }
   };
 
   const handleQuickAddGlobalBasket = async (symbols: string[]) => {
-    setBusy(true);
+    setBusyKey('quick_global');
     setMsg(null);
     try {
       const res = await cloudFetch('/api/integrations/ms-stocks/quick-add', {
@@ -203,20 +363,20 @@ export const IntegrationsHubView: React.FC<Props> = ({
       });
       setMsg({
         type: 'ok',
-        text: `Ingested & computed SLIT analytics for: ${(res.symbolsReady ?? []).join(', ')}.`,
+        text: `Ingested live quotes & quant analytics for: ${(res.symbolsReady ?? []).join(', ')}.`,
       });
       onUniverseChanged();
       await loadOverview();
     } catch (err: any) {
       setMsg({ type: 'err', text: err?.message ?? 'Quick add failed' });
     } finally {
-      setBusy(false);
+      setBusyKey(null);
     }
   };
 
   const handleCreateWebhook = async (e: React.FormEvent) => {
     e.preventDefault();
-    setBusy(true);
+    setBusyKey('hook_add');
     setMsg(null);
     try {
       await cloudFetch('/api/integrations/webhooks', {
@@ -228,18 +388,19 @@ export const IntegrationsHubView: React.FC<Props> = ({
           eventScope: hookScope,
         }),
       });
+      setHookLabel('');
       setHookUrl('');
       setMsg({ type: 'ok', text: `Registered ${hookType.toUpperCase()} webhook channel.` });
       await loadOverview();
     } catch (err: any) {
       setMsg({ type: 'err', text: err?.message ?? 'Failed to add webhook' });
     } finally {
-      setBusy(false);
+      setBusyKey(null);
     }
   };
 
   const handleTestWebhook = async (id: number) => {
-    setBusy(true);
+    setBusyKey(`hook_test_${id}`);
     setMsg(null);
     try {
       const res = await cloudFetch(`/api/integrations/webhooks/${id}/test`, { method: 'POST' });
@@ -251,37 +412,37 @@ export const IntegrationsHubView: React.FC<Props> = ({
     } catch (err: any) {
       setMsg({ type: 'err', text: err?.message ?? 'Webhook test failed' });
     } finally {
-      setBusy(false);
+      setBusyKey(null);
     }
   };
 
   const handleDeleteWebhook = async (id: number) => {
-    setBusy(true);
+    setBusyKey(`hook_del_${id}`);
     try {
       await cloudFetch(`/api/integrations/webhooks/${id}`, { method: 'DELETE' });
       await loadOverview();
     } catch (err: any) {
       setMsg({ type: 'err', text: err?.message ?? 'Failed to remove webhook' });
     } finally {
-      setBusy(false);
+      setBusyKey(null);
     }
   };
 
   const handleBroadcastAlerts = async () => {
-    setBusy(true);
+    setBusyKey('broadcast');
     setMsg(null);
     try {
       const res = await cloudFetch('/api/integrations/alerts/broadcast', { method: 'POST' });
       const okCount = (res.deliveries ?? []).filter((d: any) => d.ok).length;
       setMsg({
         type: 'ok',
-        text: `Dispatched live SLIT alert digest to ${okCount}/${(res.deliveries ?? []).length} connected channels.`,
+        text: `Dispatched live liquidity digest to ${okCount}/${(res.deliveries ?? []).length} connected channels.`,
       });
       await loadOverview();
     } catch (err: any) {
       setMsg({ type: 'err', text: err?.message ?? 'Broadcast failed' });
     } finally {
-      setBusy(false);
+      setBusyKey(null);
     }
   };
 
@@ -299,89 +460,91 @@ export const IntegrationsHubView: React.FC<Props> = ({
   const currencySummaries: any[] = data?.currencySummaries ?? [];
   const webhooks: any[] = data?.webhooks ?? [];
   const connectors: any[] = data?.connectors ?? [];
+  const savedCreds: any[] = data?.savedCredentials ?? [];
   const missingFromSlit: string[] = data?.missingFromSlit ?? [];
+  const credMap = new Map(savedCreds.map((c) => [c.broker, c]));
 
   return (
-    <div className="p-3 space-y-3 text-xs font-mono">
-      {/* Header Strip */}
-      <div className="bg-[#080c12] border border-[#162231] p-2.5 flex flex-wrap items-center justify-between gap-2">
+    <div className="p-4 sm:p-5 space-y-5 max-w-[1600px] mx-auto">
+      {/* Header & Navigation */}
+      <div className="bg-[#0f1623] border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
         <div>
-          <div className="text-teal-300 font-bold tracking-wider uppercase flex items-center gap-2">
-            <Briefcase className="w-3.5 h-3.5" />
-            <span>BROKER PORTFOLIOS · MICROSOFT STOCKS/FORMS · MULTI-APP HUB</span>
-          </div>
-          <div className="text-[11px] text-slate-400 font-sans mt-0.5">
-            Sync Groww, Zerodha Kite, Upstox &amp; Microsoft Forms/Excel holdings into Cloud SQL, value live against market quotes, score portfolio liquidity stress, and push alerts to n8n, Slack, Discord, MS Teams &amp; Google Workspace.
-          </div>
+          <h2 className="text-base font-display font-bold text-white flex items-center gap-2">
+            <Briefcase className="w-4 h-4 text-teal-400" />
+            <span>Live Broker Integrations &amp; Portfolio Sync</span>
+          </h2>
+          <p className="text-xs text-slate-400 mt-0.5">
+            Connect your personal Zerodha Kite, Upstox, Dhan HQ, Groww, Finnhub, or Alpha Vantage API credentials for live account &amp; holdings synchronization.
+          </p>
         </div>
 
-        <div className="flex items-center gap-1.5">
-          {(['brokers', 'microsoft', 'webhooks', 'adapters'] as const).map((t) => (
+        <div className="flex flex-wrap items-center gap-1.5 p-1 bg-[#090d16] border border-slate-800 rounded-lg">
+          {([
+            { id: 'brokers', label: 'Live Broker APIs' },
+            { id: 'portfolio', label: `Holdings & CSV (${holdings.length})` },
+            { id: 'microsoft', label: 'US Tech & Excel' },
+            { id: 'webhooks', label: `Webhooks (${webhooks.length})` },
+            { id: 'adapters', label: 'Connectors' },
+          ] as const).map((t) => (
             <button
-              key={t}
-              onClick={() => setSubTab(t)}
-              className={`px-2.5 py-1 border text-[11px] uppercase ${
-                subTab === t
-                  ? 'border-teal-500/70 bg-teal-500/15 text-teal-300 font-semibold'
-                  : 'border-[#162231] bg-[#04070c] text-slate-400 hover:text-slate-200'
+              key={t.id}
+              onClick={() => setSubTab(t.id)}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                subTab === t.id
+                  ? 'bg-teal-600 text-white shadow-sm'
+                  : 'text-slate-400 hover:text-slate-100'
               }`}
             >
-              {t === 'brokers'
-                ? 'Brokers & Portfolio'
-                : t === 'microsoft'
-                  ? 'Microsoft Stocks & Forms'
-                  : t === 'webhooks'
-                    ? `App Webhooks (${webhooks.length})`
-                    : 'Connectors & Bridges'}
+              {t.label}
             </button>
           ))}
           <button
             onClick={loadOverview}
-            disabled={loading || busy}
-            className="px-2 py-1 border border-[#162231] bg-[#04070c] hover:border-sky-500/60 text-slate-300 flex items-center gap-1"
+            disabled={loading || busyKey !== null}
+            className="px-2.5 py-1.5 text-xs text-slate-300 hover:text-white flex items-center gap-1.5 rounded-md hover:bg-slate-800"
           >
-            <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
-            <span>Live Refresh</span>
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
           </button>
         </div>
       </div>
 
       {msg && (
         <div
-          className={`px-3 py-1.5 border flex items-center justify-between text-[11px] ${
+          className={`px-4 py-3 rounded-lg border flex items-center justify-between text-xs ${
             msg.type === 'ok'
-              ? 'bg-emerald-950/50 border-emerald-700/60 text-emerald-200'
-              : 'bg-red-950/60 border-red-700/60 text-red-200'
+              ? 'bg-emerald-950/40 border-emerald-700/60 text-emerald-200'
+              : 'bg-red-950/40 border-red-700/60 text-red-200'
           }`}
         >
           <span>{msg.text}</span>
-          <button onClick={() => setMsg(null)} className="underline ml-3">
-            dismiss
+          <button onClick={() => setMsg(null)} className="underline ml-4 shrink-0">
+            Dismiss
           </button>
         </div>
       )}
 
-      {/* Portfolio Valuation KPI Strip (Currency-separated INR vs USD) */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
+      {/* Portfolio Valuation KPI Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {currencySummaries.length === 0 ? (
-          <div className="md:col-span-2 bg-[#080c12] border border-[#162231] p-2.5">
-            <div className="text-[10px] text-slate-500">CLOUD SQL PORTFOLIO VALUE</div>
-            <div className="text-sm font-bold text-slate-300 mt-0.5">No holdings imported yet</div>
-            <div className="text-[10px] text-slate-500 mt-0.5">
-              Import a Groww / Zerodha / MS Forms CSV or add a stock position below.
+          <div className="sm:col-span-2 bg-[#0f1623] border border-slate-800 rounded-lg p-4">
+            <div className="text-xs text-slate-400">Live Portfolio Valuation</div>
+            <div className="text-base font-semibold text-slate-200 mt-1">No holdings synced yet</div>
+            <div className="text-xs text-slate-500 mt-1">
+              Save a live broker API key below or import your broker CSV to view real-time portfolio risk.
             </div>
           </div>
         ) : (
           currencySummaries.map((cs) => (
-            <div key={cs.currency} className="bg-[#080c12] border border-[#162231] p-2.5">
-              <div className="flex items-center justify-between text-[10px] text-slate-500">
-                <span>LIVE PORTFOLIO ({cs.currency})</span>
-                <span className="text-sky-300">{cs.positions} pos</span>
+            <div key={cs.currency} className="bg-[#0f1623] border border-slate-800 rounded-lg p-4">
+              <div className="flex items-center justify-between text-xs text-slate-400">
+                <span>Live Portfolio ({cs.currency})</span>
+                <span className="text-teal-300 tabular-nums">{cs.positions} positions</span>
               </div>
-              <div className="text-base font-bold text-slate-100 mt-0.5">
+              <div className="text-xl font-mono font-bold text-white mt-1 tabular-nums">
                 {formatMoney(cs.totalValue, cs.currency)}
               </div>
-              <div className="text-[10px] mt-0.5 flex items-center gap-2">
+              <div className="text-xs mt-1 flex items-center gap-2 tabular-nums">
                 <span className="text-slate-400">Cost: {formatMoney(cs.totalInvested, cs.currency)}</span>
                 <span className={cs.totalPnl >= 0 ? 'text-emerald-400' : 'text-red-400'}>
                   {cs.totalPnl >= 0 ? '+' : ''}
@@ -393,113 +556,338 @@ export const IntegrationsHubView: React.FC<Props> = ({
           ))
         )}
 
-        <div className="bg-[#080c12] border border-[#162231] p-2.5">
-          <div className="text-[10px] text-slate-500">PORTFOLIO LIQUIDITY RISK</div>
-          <div className="text-base font-bold text-amber-300 mt-0.5">
+        <div className="bg-[#0f1623] border border-slate-800 rounded-lg p-4">
+          <div className="text-xs text-slate-400">Portfolio Liquidity Risk</div>
+          <div className="text-xl font-mono font-bold text-amber-300 mt-1 tabular-nums">
             {data?.avgPortfolioLiquidityScore != null ? `${data.avgPortfolioLiquidityScore} / 100` : '—'}
           </div>
-          <div className="text-[10px] text-slate-500 mt-0.5">
-            Mean SLIT Stress Score across covered holdings
-          </div>
+          <div className="text-xs text-slate-500 mt-1">Mean liquidity stress across synced equities</div>
         </div>
 
-        <div className="bg-[#080c12] border border-[#162231] p-2.5 flex flex-col justify-between">
+        <div className="bg-[#0f1623] border border-slate-800 rounded-lg p-4 flex flex-col justify-between">
           <div>
-            <div className="text-[10px] text-slate-500">UNIVERSE COVERAGE SYNC</div>
-            <div className="text-xs text-slate-200 mt-0.5">
-              {missingFromSlit.length === 0
-                ? 'All portfolio stocks in SLIT engine'
-                : `${missingFromSlit.length} symbols missing quant ingestion`}
+            <div className="text-xs text-slate-400">Quant Analytics Coverage</div>
+            <div className="text-xs text-slate-200 mt-1">
+              {holdings.length === 0
+                ? 'Waiting for synced positions'
+                : missingFromSlit.length === 0
+                ? 'All portfolio holdings covered'
+                : `${missingFromSlit.length} symbols ready to ingest`}
             </div>
           </div>
           {missingFromSlit.length > 0 && (
             <button
-              disabled={busy}
+              disabled={busyKey !== null}
               onClick={() => handleQuickAddGlobalBasket(missingFromSlit.map((s) => s.replace(/\.NS$/i, '')))}
-              className="mt-1.5 px-2 py-1 bg-teal-600/80 hover:bg-teal-500 text-white text-[10px] font-semibold"
+              className="mt-2 px-3 py-1.5 bg-teal-600 hover:bg-teal-500 text-white text-xs font-medium rounded-md"
             >
-              Auto-Ingest Missing ({missingFromSlit.length})
+              Ingest Missing ({missingFromSlit.length})
             </button>
           )}
         </div>
       </div>
 
-      {/* TAB 1: BROKERS & PORTFOLIO SYNC */}
+      {/* TAB 1: LIVE BROKER API CREDENTIALS & REAL-TIME ACCOUNT SYNC */}
       {subTab === 'brokers' && (
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-3">
-          {/* Left: Importers + Manual Entry */}
-          <div className="xl:col-span-5 space-y-3">
-            <div className="bg-[#080c12] border border-[#162231] p-3 space-y-2.5">
-              <div className="flex items-center justify-between border-b border-[#162231] pb-1.5">
-                <span className="text-amber-400 font-semibold uppercase flex items-center gap-1.5">
-                  <Upload className="w-3.5 h-3.5" />
-                  Broker CSV / Statement Import
-                </span>
-                <div className="flex gap-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setImportBroker('groww');
-                      setCsvText(SAMPLE_GROWW_CSV);
-                    }}
-                    className="px-1.5 py-0.5 border border-[#162231] bg-[#04070c] text-[10px] text-sky-300 hover:border-sky-500"
-                  >
-                    Sample Groww
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setImportBroker('zerodha');
-                      setCsvText(SAMPLE_ZERODHA_CSV);
-                    }}
-                    className="px-1.5 py-0.5 border border-[#162231] bg-[#04070c] text-[10px] text-teal-300 hover:border-teal-500"
-                  >
-                    Sample Kite
-                  </button>
+        <div className="space-y-5">
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            {BROKER_CARDS.map((card) => {
+              const saved = credMap.get(card.id);
+              const isConnected = saved?.lastSyncStatus === 'connected';
+              const hasError = saved?.lastSyncStatus === 'error';
+
+              return (
+                <div key={card.id} className="bg-[#0f1623] border border-slate-800 rounded-xl p-4 flex flex-col justify-between gap-3">
+                  <div className="space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="text-[11px] text-teal-400 font-medium">{card.category}</div>
+                        <h3 className="text-sm font-display font-semibold text-white">{card.name}</h3>
+                      </div>
+                      <div className="text-xs shrink-0">
+                        {isConnected ? (
+                          <span className="flex items-center gap-1 text-emerald-400 font-medium">
+                            <CheckCircle2 className="w-3.5 h-3.5" /> Connected
+                          </span>
+                        ) : hasError ? (
+                          <span className="flex items-center gap-1 text-red-400 font-medium">
+                            <AlertTriangle className="w-3.5 h-3.5" /> Error
+                          </span>
+                        ) : saved ? (
+                          <span className="flex items-center gap-1 text-sky-400 font-medium">
+                            <KeyRound className="w-3.5 h-3.5" /> Key Saved
+                          </span>
+                        ) : (
+                          <span className="text-slate-500">Not connected</span>
+                        )}
+                      </div>
+                    </div>
+
+                    <p className="text-xs text-slate-400 leading-relaxed">{card.subtitle}</p>
+
+                    {saved && (
+                      <div className="bg-[#090d16] border border-slate-800/80 rounded-lg px-3 py-2 text-xs space-y-1">
+                        <div className="flex items-center justify-between text-slate-300">
+                          <span>Stored Key:</span>
+                          <span className="font-mono text-teal-300">{saved.maskedPreview}</span>
+                        </div>
+                        {saved.lastSyncedAt && (
+                          <div className="text-[11px] text-slate-500">
+                            Last sync: {new Date(saved.lastSyncedAt).toLocaleString()}
+                          </div>
+                        )}
+                        {saved.lastError && (
+                          <div className="text-[11px] text-red-300 break-words">{saved.lastError}</div>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="space-y-2 pt-1">
+                      {card.fields.map((f) => (
+                        <label key={f.key} className="block">
+                          <span className="text-[11px] font-medium text-slate-300">{f.label}</span>
+                          <input
+                            type={f.secret ? 'password' : 'text'}
+                            value={credInputs[card.id]?.[f.key] ?? ''}
+                            onChange={(e) =>
+                              setCredInputs((prev) => ({
+                                ...prev,
+                                [card.id]: { ...prev[card.id], [f.key]: e.target.value },
+                              }))
+                            }
+                            placeholder={saved ? `Enter new ${f.label} to rotate` : f.placeholder}
+                            className="mt-1 w-full bg-[#090d16] border border-slate-700/80 focus:border-teal-500 rounded-lg px-3 py-1.5 text-xs font-mono text-white focus:outline-none"
+                          />
+                        </label>
+                      ))}
+                    </div>
+
+                    {card.id === 'zerodha' && (
+                      <div className="pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setShowKiteExchange((v) => !v)}
+                          className="text-[11px] text-sky-400 hover:text-sky-300 underline"
+                        >
+                          {showKiteExchange
+                            ? 'Hide Kite Request Token Exchange'
+                            : 'Have a request_token? Exchange via API Secret'}
+                        </button>
+                        {showKiteExchange && (
+                          <form onSubmit={handleZerodhaTokenExchange} className="mt-2 p-2.5 bg-[#090d16] border border-slate-800 rounded-lg space-y-2">
+                            <input
+                              type="text"
+                              required
+                              placeholder="Kite API Key"
+                              value={kiteExchange.apiKey}
+                              onChange={(e) => setKiteExchange({ ...kiteExchange, apiKey: e.target.value })}
+                              className="w-full bg-[#0f1623] border border-slate-700 rounded px-2.5 py-1 text-xs font-mono text-white"
+                            />
+                            <input
+                              type="password"
+                              required
+                              placeholder="Kite API Secret"
+                              value={kiteExchange.apiSecret}
+                              onChange={(e) => setKiteExchange({ ...kiteExchange, apiSecret: e.target.value })}
+                              className="w-full bg-[#0f1623] border border-slate-700 rounded px-2.5 py-1 text-xs font-mono text-white"
+                            />
+                            <input
+                              type="text"
+                              required
+                              placeholder="Redirect request_token"
+                              value={kiteExchange.requestToken}
+                              onChange={(e) => setKiteExchange({ ...kiteExchange, requestToken: e.target.value })}
+                              className="w-full bg-[#0f1623] border border-slate-700 rounded px-2.5 py-1 text-xs font-mono text-white"
+                            />
+                            <button
+                              type="submit"
+                              disabled={busyKey === 'kite_exchange'}
+                              className="w-full py-1.5 bg-sky-600 hover:bg-sky-500 text-white text-xs font-medium rounded"
+                            >
+                              {busyKey === 'kite_exchange' ? 'Exchanging...' : 'Generate & Save Kite Session'}
+                            </button>
+                          </form>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800/80">
+                    <button
+                      type="button"
+                      disabled={busyKey !== null}
+                      onClick={() => handleSaveBrokerCreds(card.id)}
+                      className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white text-xs font-medium rounded-lg"
+                    >
+                      {busyKey === `save_${card.id}` ? 'Saving...' : 'Save Credentials'}
+                    </button>
+                    {saved && (
+                      <button
+                        type="button"
+                        disabled={busyKey !== null}
+                        onClick={() => handleSyncLiveBroker(card.id)}
+                        className="px-3 py-1.5 bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold rounded-lg"
+                      >
+                        {busyKey === `sync_${card.id}`
+                          ? 'Syncing...'
+                          : card.category === 'Market Data Feed'
+                          ? 'Verify Live Feed'
+                          : 'Sync Live Data'}
+                      </button>
+                    )}
+                    {saved && (
+                      <button
+                        type="button"
+                        disabled={busyKey !== null}
+                        onClick={() => handleDeleteBrokerCred(card.id)}
+                        className="ml-auto p-1.5 text-slate-400 hover:text-red-400"
+                        title="Remove saved credentials"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
                 </div>
+              );
+            })}
+          </div>
+
+          {/* Live Telemetry Panel returned directly from Broker API */}
+          {liveSnapshot && (
+            <div className="bg-[#0f1623] border border-teal-500/40 rounded-xl p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+                <div>
+                  <h3 className="text-sm font-display font-semibold text-white">
+                    Live Response from {liveSnapshot.broker.toUpperCase()}
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    Real-time data retrieved directly from your connected broker API.
+                  </p>
+                </div>
+                <button onClick={() => setLiveSnapshot(null)} className="text-xs text-slate-400 hover:text-white underline">
+                  Close Preview
+                </button>
               </div>
 
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-[10px] text-slate-400 mb-1">BROKER SOURCE</label>
+              {liveSnapshot.marketFeedCheck ? (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
+                  <div>
+                    <div className="text-slate-400">Sample Ticker</div>
+                    <div className="font-mono font-semibold text-white mt-0.5">{liveSnapshot.marketFeedCheck.sampleSymbol}</div>
+                  </div>
+                  <div>
+                    <div className="text-slate-400">Live Price</div>
+                    <div className="font-mono font-semibold text-emerald-400 mt-0.5 tabular-nums">
+                      ${Number(liveSnapshot.marketFeedCheck.price ?? 0).toFixed(2)}
+                    </div>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <div className="text-slate-400">Feed Verification</div>
+                    <div className="text-slate-200 mt-0.5">{liveSnapshot.marketFeedCheck.note}</div>
+                  </div>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 text-xs">
+                  <div className="bg-[#090d16] border border-slate-800 rounded-lg p-3.5 space-y-1.5">
+                    <div className="font-semibold text-slate-200">Account Profile</div>
+                    <pre className="text-[11px] font-mono text-slate-300 whitespace-pre-wrap overflow-x-auto max-h-44">
+                      {JSON.stringify(liveSnapshot.profile ?? { status: 'Connected' }, null, 2)}
+                    </pre>
+                  </div>
+                  <div className="bg-[#090d16] border border-slate-800 rounded-lg p-3.5 space-y-1.5">
+                    <div className="font-semibold text-slate-200">Available Funds &amp; Margins</div>
+                    <pre className="text-[11px] font-mono text-teal-300 whitespace-pre-wrap overflow-x-auto max-h-44">
+                      {JSON.stringify(liveSnapshot.margins ?? { note: 'No margin breakdown returned' }, null, 2)}
+                    </pre>
+                  </div>
+                  <div className="bg-[#090d16] border border-slate-800 rounded-lg p-3.5 space-y-1.5">
+                    <div className="font-semibold text-slate-200">
+                      Open Positions ({(liveSnapshot.positions ?? []).length})
+                    </div>
+                    {(!liveSnapshot.positions || liveSnapshot.positions.length === 0) ? (
+                      <div className="text-slate-500 py-2">No active intraday/derivatives positions.</div>
+                    ) : (
+                      <div className="space-y-1.5 max-h-44 overflow-y-auto">
+                        {liveSnapshot.positions.map((p: any, idx: number) => (
+                          <div key={idx} className="flex items-center justify-between border-b border-slate-800/70 pb-1 font-mono">
+                            <span className="text-white">{p.symbol} ({p.exchange})</span>
+                            <span>Qty: {p.quantity}</span>
+                            <span className={p.pnl >= 0 ? 'text-emerald-400' : 'text-red-400'}>
+                              {p.pnl >= 0 ? '+' : ''}{Number(p.pnl ?? 0).toFixed(2)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 2: HOLDINGS TABLE, CSV STATEMENT IMPORT & MANUAL ENTRY */}
+      {subTab === 'portfolio' && (
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+          <div className="xl:col-span-5 space-y-4">
+            <div className="bg-[#0f1623] border border-slate-800 rounded-xl p-4 space-y-3">
+              <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+                <span className="text-xs font-display font-semibold text-white flex items-center gap-1.5">
+                  <Upload className="w-3.5 h-3.5 text-teal-400" />
+                  Import Broker Statement CSV
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setCsvText('Stock Name,Symbol,Exchange,Quantity,Avg Buy Price\n')}
+                  className="text-[11px] text-sky-400 hover:underline"
+                >
+                  Insert Header Format
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <label className="block">
+                  <span className="text-[11px] text-slate-400">Broker Source</span>
                   <select
                     value={importBroker}
                     onChange={(e) => setImportBroker(e.target.value as any)}
-                    className="w-full bg-[#04070c] border border-[#1b2b3e] px-2 py-1 text-[11px] text-slate-100"
+                    className="mt-1 w-full bg-[#090d16] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
                   >
-                    <option value="groww">Groww (Stocks / Orders CSV)</option>
-                    <option value="zerodha">Zerodha Kite Console CSV</option>
-                    <option value="upstox">Upstox Holdings CSV</option>
-                    <option value="ms_forms">Microsoft Forms / Excel CSV</option>
+                    <option value="zerodha">Zerodha Kite Console</option>
+                    <option value="upstox">Upstox Holdings</option>
+                    <option value="dhan">Dhan HQ Holdings</option>
+                    <option value="groww">Groww Holdings</option>
+                    <option value="ms_forms">Excel / Forms CSV</option>
                   </select>
-                </div>
-                <div>
-                  <label className="block text-[10px] text-slate-400 mb-1">UPLOAD CSV FILE</label>
+                </label>
+                <label className="block">
+                  <span className="text-[11px] text-slate-400">Upload CSV File</span>
                   <input
                     type="file"
                     accept=".csv,.tsv,.txt"
                     onChange={handleFileUpload}
-                    className="w-full text-[10px] text-slate-300 file:mr-2 file:py-0.5 file:px-2 file:border file:border-[#1b2b3e] file:bg-[#04070c] file:text-teal-300"
+                    className="mt-1 w-full text-[11px] text-slate-300 file:mr-2 file:py-1 file:px-2.5 file:rounded file:border file:border-slate-700 file:bg-[#090d16] file:text-teal-300"
                   />
-                </div>
+                </label>
               </div>
 
               <textarea
                 value={csvText}
                 onChange={(e) => setCsvText(e.target.value)}
-                rows={6}
-                placeholder="Paste Groww, Zerodha Kite, Upstox, or Excel/Forms CSV rows..."
-                className="w-full bg-[#04070c] border border-[#1b2b3e] p-2 text-[11px] text-slate-200 font-mono focus:outline-none focus:border-teal-500"
+                rows={5}
+                placeholder="Paste your real exported CSV statement rows here (or upload a CSV file above)..."
+                className="w-full bg-[#090d16] border border-slate-700 rounded-lg p-2.5 text-xs font-mono text-slate-200 focus:outline-none focus:border-teal-500"
               />
 
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-400">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
                 <label className="flex items-center gap-1.5 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={autoIngestMissing}
                     onChange={(e) => setAutoIngestMissing(e.target.checked)}
                   />
-                  <span>Auto-ingest new tickers into SLIT Quant Engine</span>
+                  <span>Auto-ingest new symbols into analytics</span>
                 </label>
                 <label className="flex items-center gap-1.5 cursor-pointer">
                   <input
@@ -511,65 +899,47 @@ export const IntegrationsHubView: React.FC<Props> = ({
                 </label>
               </div>
 
-              <div className="flex flex-wrap gap-2">
-                <button
-                  disabled={busy}
-                  onClick={handleImportCsv}
-                  className="px-3 py-1.5 bg-teal-600/80 hover:bg-teal-500 text-white font-semibold disabled:opacity-50"
-                >
-                  {busy ? 'Importing...' : `Import ${importBroker.toUpperCase()} CSV to Cloud SQL`}
-                </button>
-                <button
-                  disabled={busy}
-                  onClick={() => handleSyncEnvBroker('zerodha')}
-                  className="px-2.5 py-1.5 border border-[#1b2b3e] bg-[#04070c] hover:border-sky-500 text-sky-300"
-                  title="Uses server-configured ZERODHA_API_KEY & ZERODHA_ACCESS_TOKEN env secrets if set"
-                >
-                  Sync Server Kite API
-                </button>
-                <button
-                  disabled={busy}
-                  onClick={() => handleSyncEnvBroker('upstox')}
-                  className="px-2.5 py-1.5 border border-[#1b2b3e] bg-[#04070c] hover:border-sky-500 text-sky-300"
-                  title="Uses server-configured UPSTOX_ACCESS_TOKEN env secret if set"
-                >
-                  Sync Server Upstox API
-                </button>
-              </div>
+              <button
+                disabled={busyKey !== null || !csvText.trim()}
+                onClick={handleImportCsv}
+                className="w-full py-2 bg-teal-600 hover:bg-teal-500 disabled:opacity-40 text-white text-xs font-semibold rounded-lg"
+              >
+                {busyKey === 'csv_import' ? 'Importing...' : `Import ${importBroker.toUpperCase()} CSV`}
+              </button>
             </div>
 
-            {/* Quick Add Single Position */}
-            <form onSubmit={handleAddManualHolding} className="bg-[#080c12] border border-[#162231] p-3 space-y-2">
-              <div className="text-sky-300 font-semibold uppercase border-b border-[#162231] pb-1.5 flex items-center gap-1.5">
-                <Plus className="w-3.5 h-3.5" />
-                <span>Add Individual Position (India or Global)</span>
+            <form onSubmit={handleAddManualHolding} className="bg-[#0f1623] border border-slate-800 rounded-xl p-4 space-y-3">
+              <div className="text-xs font-display font-semibold text-white border-b border-slate-800 pb-2 flex items-center gap-1.5">
+                <Plus className="w-3.5 h-3.5 text-sky-400" />
+                <span>Add Position Manually</span>
               </div>
-              <div className="grid grid-cols-3 gap-2">
-                <div>
-                  <label className="block text-[10px] text-slate-400">BROKER</label>
+              <div className="grid grid-cols-3 gap-2.5">
+                <label className="block">
+                  <span className="text-[11px] text-slate-400">Broker</span>
                   <select
                     value={mBroker}
                     onChange={(e) => setMBroker(e.target.value as any)}
-                    className="w-full bg-[#04070c] border border-[#1b2b3e] px-1.5 py-1 text-[11px]"
+                    className="mt-1 w-full bg-[#090d16] border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white"
                   >
-                    <option value="groww">Groww</option>
                     <option value="zerodha">Zerodha</option>
                     <option value="upstox">Upstox</option>
-                    <option value="ms_forms">MS Forms</option>
+                    <option value="dhan">Dhan</option>
+                    <option value="groww">Groww</option>
                     <option value="manual">Manual</option>
                   </select>
-                </div>
-                <div>
-                  <label className="block text-[10px] text-slate-400">TICKER</label>
+                </label>
+                <label className="block">
+                  <span className="text-[11px] text-slate-400">Ticker</span>
                   <input
+                    required
                     value={mSymbol}
                     onChange={(e) => setMSymbol(e.target.value.toUpperCase())}
-                    placeholder="MSFT / RELIANCE"
-                    className="w-full bg-[#04070c] border border-[#1b2b3e] px-1.5 py-1 text-[11px]"
+                    placeholder="RELIANCE / MSFT"
+                    className="mt-1 w-full bg-[#090d16] border border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono text-white"
                   />
-                </div>
-                <div>
-                  <label className="block text-[10px] text-slate-400">EXCHANGE / CCY</label>
+                </label>
+                <label className="block">
+                  <span className="text-[11px] text-slate-400">Exchange</span>
                   <select
                     value={`${mExchange}:${mCurrency}`}
                     onChange={(e) => {
@@ -577,152 +947,129 @@ export const IntegrationsHubView: React.FC<Props> = ({
                       setMExchange(ex);
                       setMCurrency(cc);
                     }}
-                    className="w-full bg-[#04070c] border border-[#1b2b3e] px-1.5 py-1 text-[11px]"
+                    className="mt-1 w-full bg-[#090d16] border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white"
                   >
-                    <option value="NASDAQ:USD">NASDAQ (USD)</option>
-                    <option value="NYSE:USD">NYSE (USD)</option>
                     <option value="NSE:INR">NSE (INR)</option>
                     <option value="BSE:INR">BSE (INR)</option>
+                    <option value="NASDAQ:USD">NASDAQ (USD)</option>
+                    <option value="NYSE:USD">NYSE (USD)</option>
                   </select>
-                </div>
-                <div>
-                  <label className="block text-[10px] text-slate-400">QUANTITY</label>
+                </label>
+                <label className="block">
+                  <span className="text-[11px] text-slate-400">Quantity</span>
                   <input
                     type="number"
                     step="any"
+                    required
                     value={mQty}
                     onChange={(e) => setMQty(e.target.value)}
-                    className="w-full bg-[#04070c] border border-[#1b2b3e] px-1.5 py-1 text-[11px]"
+                    placeholder="10"
+                    className="mt-1 w-full bg-[#090d16] border border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono text-white"
                   />
-                </div>
-                <div>
-                  <label className="block text-[10px] text-slate-400">AVG COST ({mCurrency})</label>
+                </label>
+                <label className="block">
+                  <span className="text-[11px] text-slate-400">Avg Cost ({mCurrency})</span>
                   <input
                     type="number"
                     step="any"
                     value={mAvgCost}
                     onChange={(e) => setMAvgCost(e.target.value)}
-                    className="w-full bg-[#04070c] border border-[#1b2b3e] px-1.5 py-1 text-[11px]"
+                    placeholder="0.00"
+                    className="mt-1 w-full bg-[#090d16] border border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono text-white"
                   />
-                </div>
-                <div>
-                  <label className="block text-[10px] text-slate-400">NOTE</label>
+                </label>
+                <label className="block">
+                  <span className="text-[11px] text-slate-400">Note</span>
                   <input
                     value={mNotes}
                     onChange={(e) => setMNotes(e.target.value)}
-                    placeholder="Thesis / tag"
-                    className="w-full bg-[#04070c] border border-[#1b2b3e] px-1.5 py-1 text-[11px]"
+                    placeholder="Optional"
+                    className="mt-1 w-full bg-[#090d16] border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white"
                   />
-                </div>
+                </label>
               </div>
               <button
                 type="submit"
-                disabled={busy}
-                className="px-3 py-1 bg-sky-600/80 hover:bg-sky-500 text-white font-semibold text-[11px]"
+                disabled={busyKey !== null}
+                className="px-4 py-2 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white text-xs font-medium rounded-lg"
               >
-                Save Holding to Cloud SQL
+                Save Position
               </button>
             </form>
           </div>
 
-          {/* Right: Live Enriched Holdings Table */}
-          <div className="xl:col-span-7 bg-[#080c12] border border-[#162231] p-3">
-            <div className="flex items-center justify-between border-b border-[#162231] pb-1.5 mb-2">
-              <span className="text-teal-300 font-semibold uppercase">
-                Live Valued Broker Holdings ({holdings.length})
+          <div className="xl:col-span-7 bg-[#0f1623] border border-slate-800 rounded-xl p-4">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-2.5 mb-3">
+              <span className="text-xs font-display font-semibold text-white">
+                Valued Portfolio Holdings ({holdings.length})
               </span>
-              <span className="text-[10px] text-slate-500">
-                Real-time Yahoo quotes + SLIT Liquidity Stress Overlay
+              <span className="text-[11px] text-slate-400">
+                Real-time market quotes &amp; liquidity stress overlay
               </span>
             </div>
 
             {holdings.length === 0 ? (
-              <div className="py-12 text-center text-slate-500 font-sans">
-                No holdings saved yet. Click "Sample Groww" or "Sample Kite" and import CSV on the left to test live multi-currency valuation.
+              <div className="py-14 text-center space-y-2">
+                <div className="text-sm font-medium text-slate-300">Your portfolio is empty</div>
+                <p className="text-xs text-slate-500 max-w-md mx-auto">
+                  Connect Zerodha Kite, Upstox, Dhan HQ, or Groww under Live Broker APIs to sync your actual demat holdings, or import a statement CSV on the left.
+                </p>
               </div>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full text-[11px] border-collapse">
+                <table className="w-full text-xs border-collapse">
                   <thead>
-                    <tr className="text-slate-400 border-b border-[#162231] text-left">
-                      <th className="py-1.5 pr-2">SYMBOL</th>
-                      <th className="py-1.5 px-2">BROKER</th>
-                      <th className="py-1.5 px-2 text-right">QTY</th>
-                      <th className="py-1.5 px-2 text-right">LIVE LTP</th>
-                      <th className="py-1.5 px-2 text-right">1D %</th>
-                      <th className="py-1.5 px-2 text-right">VALUE</th>
-                      <th className="py-1.5 px-2 text-right">UNREAL P&amp;L</th>
-                      <th className="py-1.5 px-2 text-right">LIQ SCORE</th>
-                      <th className="py-1.5 px-2 text-right">1-5D STRESS</th>
-                      <th className="py-1.5 pl-2 text-right">ACT</th>
+                    <tr className="text-slate-400 border-b border-slate-800 text-left">
+                      <th className="py-2 pr-2 font-medium">Symbol</th>
+                      <th className="py-2 px-2 font-medium">Broker</th>
+                      <th className="py-2 px-2 text-right font-medium">Qty</th>
+                      <th className="py-2 px-2 text-right font-medium">Live Price</th>
+                      <th className="py-2 px-2 text-right font-medium">1D %</th>
+                      <th className="py-2 px-2 text-right font-medium">Value</th>
+                      <th className="py-2 px-2 text-right font-medium">Unreal. P&amp;L</th>
+                      <th className="py-2 px-2 text-right font-medium">Liq Score</th>
+                      <th className="py-2 pl-2 text-right font-medium">Remove</th>
                     </tr>
                   </thead>
-                  <tbody>
+                  <tbody className="divide-y divide-slate-800/60 tabular-nums">
                     {holdings.map((h) => (
-                      <tr key={h.id} className="border-b border-[#162231]/60 hover:bg-[#0d1522]">
-                        <td className="py-1.5 pr-2">
+                      <tr key={h.id} className="hover:bg-slate-800/30">
+                        <td className="py-2 pr-2">
                           <button
                             onClick={() => {
                               onSelectSymbol(h.symbol);
                               onNavigateModule('stock');
                             }}
-                            className="text-left hover:underline"
+                            className="text-left hover:underline font-mono font-semibold text-teal-300"
                           >
-                            <span className="font-bold text-teal-300">{h.symbol}</span>
-                            <span className="ml-1.5 text-[9px] px-1 py-0.2 bg-[#04070c] border border-[#1b2b3e] text-slate-400">
-                              {h.exchange}·{h.currency}
-                            </span>
+                            {h.symbol}
                           </button>
-                          <div className="text-[10px] text-slate-500 truncate max-w-[140px]">{h.companyName}</div>
+                          <div className="text-[11px] text-slate-400 truncate max-w-[140px]">
+                            {h.exchange} · {h.currency}
+                          </div>
                         </td>
-                        <td className="py-1.5 px-2 uppercase text-amber-300 text-[10px]">{h.broker}</td>
-                        <td className="py-1.5 px-2 text-right">{h.quantity}</td>
-                        <td className="py-1.5 px-2 text-right font-semibold text-slate-100">
+                        <td className="py-2 px-2 uppercase text-amber-300 text-[11px]">{h.broker}</td>
+                        <td className="py-2 px-2 text-right font-mono">{h.quantity}</td>
+                        <td className="py-2 px-2 text-right font-mono font-semibold text-white">
                           {formatMoney(h.livePrice, h.currency)}
                         </td>
-                        <td
-                          className={`py-1.5 px-2 text-right ${
-                            h.dayChangePct >= 0 ? 'text-emerald-400' : 'text-red-400'
-                          }`}
-                        >
-                          {h.dayChangePct >= 0 ? '+' : ''}
-                          {h.dayChangePct.toFixed(2)}%
+                        <td className={`py-2 px-2 text-right font-mono ${h.dayChangePct >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                          {h.dayChangePct >= 0 ? '+' : ''}{h.dayChangePct.toFixed(2)}%
                         </td>
-                        <td className="py-1.5 px-2 text-right text-slate-100">
+                        <td className="py-2 px-2 text-right font-mono text-white">
                           {formatMoney(h.marketValue, h.currency)}
                         </td>
-                        <td
-                          className={`py-1.5 px-2 text-right ${
-                            h.unrealisedPnl >= 0 ? 'text-emerald-400' : 'text-red-400'
-                          }`}
-                        >
+                        <td className={`py-2 px-2 text-right font-mono ${h.unrealisedPnl >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
                           {h.unrealisedPnl >= 0 ? '+' : ''}
                           {formatMoney(h.unrealisedPnl, h.currency)} ({h.unrealisedPnlPct.toFixed(1)}%)
                         </td>
-                        <td className="py-1.5 px-2 text-right">
-                          {h.liquidityScore != null ? (
-                            <span
-                              className={
-                                h.liquidityScore >= 65
-                                  ? 'text-red-400 font-bold'
-                                  : h.liquidityScore >= 45
-                                    ? 'text-amber-300'
-                                    : 'text-emerald-400'
-                              }
-                            >
-                              {h.liquidityScore.toFixed(1)}
-                            </span>
-                          ) : (
-                            <span className="text-slate-600">—</span>
-                          )}
+                        <td className="py-2 px-2 text-right font-mono">
+                          {h.liquidityScore != null ? h.liquidityScore.toFixed(1) : '—'}
                         </td>
-                        <td className="py-1.5 px-2 text-right">
-                          {h.shortStressProbPct != null ? `${h.shortStressProbPct}%` : '—'}
-                        </td>
-                        <td className="py-1.5 pl-2 text-right">
+                        <td className="py-2 pl-2 text-right">
                           <button
                             onClick={() => handleDeleteHolding(h.id)}
-                            className="text-slate-500 hover:text-red-400 p-0.5"
+                            className="text-slate-500 hover:text-red-400 p-1"
                             title="Remove holding"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -738,191 +1085,184 @@ export const IntegrationsHubView: React.FC<Props> = ({
         </div>
       )}
 
-      {/* TAB 2: MICROSOFT STOCKS & FORMS / EXCEL */}
+      {/* TAB 3: US TECH & EXCEL / FORMS */}
       {subTab === 'microsoft' && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-          <div className="bg-[#080c12] border border-[#162231] p-3 space-y-3">
-            <div className="text-sky-300 font-semibold uppercase flex items-center gap-1.5 border-b border-[#162231] pb-1.5">
-              <Globe className="w-3.5 h-3.5" />
-              <span>Microsoft Stocks &amp; Global Tech Basket One-Click Sync</span>
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="bg-[#0f1623] border border-slate-800 rounded-xl p-5 space-y-3">
+            <div className="text-sm font-display font-semibold text-white flex items-center gap-2 border-b border-slate-800 pb-2">
+              <Globe className="w-4 h-4 text-sky-400" />
+              <span>US &amp; Global Equities One-Click Ingestion</span>
             </div>
-            <p className="text-[11px] font-sans text-slate-400 leading-relaxed">
-              Ingest US &amp; global tech leaders directly into the SLIT database (live quotes, GARCH(1,1), HMM Regimes, Stochastic Lab &amp; Stress Forecasts) with automatic USD currency formatting, or search any global/Indian company from the top command bar.
+            <p className="text-xs text-slate-400 leading-relaxed">
+              Ingest major NASDAQ stocks directly into the analytics engine with USD pricing, GARCH volatility, and stress models.
             </p>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {[
                 { label: 'Microsoft (MSFT)', syms: ['MSFT'] },
-                { label: 'Alphabet / Google (GOOGL)', syms: ['GOOGL'] },
+                { label: 'Alphabet (GOOGL)', syms: ['GOOGL'] },
                 { label: 'Apple & NVIDIA (AAPL, NVDA)', syms: ['AAPL', 'NVDA'] },
-                { label: 'Full Mega-Cap Tech (MSFT, GOOGL, AAPL, NVDA)', syms: ['MSFT', 'GOOGL', 'AAPL', 'NVDA'] },
+                { label: 'Full Mega-Cap Tech Basket', syms: ['MSFT', 'GOOGL', 'AAPL', 'NVDA'] },
               ].map((btn) => (
                 <button
                   key={btn.label}
-                  disabled={busy}
+                  disabled={busyKey !== null}
                   onClick={() => handleQuickAddGlobalBasket(btn.syms)}
-                  className="p-2 text-left border border-[#1b2b3e] bg-[#04070c] hover:border-teal-500/70 text-slate-200 flex items-center justify-between"
+                  className="p-3 text-left border border-slate-800 bg-[#090d16] hover:border-teal-500/60 rounded-lg text-xs text-slate-200 flex items-center justify-between"
                 >
                   <span>{btn.label}</span>
-                  <ArrowUpRight className="w-3.5 h-3.5 text-teal-400" />
+                  <ArrowUpRight className="w-3.5 h-3.5 text-teal-400 shrink-0" />
                 </button>
               ))}
             </div>
-            <div className="bg-[#04070c] border border-[#162231] p-2.5 text-[11px] text-slate-400 font-sans">
-              <strong className="text-slate-200">Note on Microsoft India:</strong> Microsoft Corporation trades primarily on NASDAQ under ticker <code className="text-teal-300">MSFT</code> (USD). Indian operations are consolidated inside <code className="text-teal-300">MSFT</code> rather than a standalone NSE listing; Indian IT peers (<code className="text-amber-300">TCS</code>, <code className="text-amber-300">INFY</code>, <code className="text-amber-300">HCLTECH</code>, <code className="text-amber-300">WIPRO</code>) can be compared directly against <code className="text-teal-300">MSFT</code> &amp; <code className="text-teal-300">GOOGL</code> in Cross-Stock Analysis!
-            </div>
           </div>
 
-          <div className="bg-[#080c12] border border-[#162231] p-3 space-y-2.5">
-            <div className="flex items-center justify-between border-b border-[#162231] pb-1.5">
-              <span className="text-amber-400 font-semibold uppercase flex items-center gap-1.5">
-                <FileSpreadsheet className="w-3.5 h-3.5" />
-                Microsoft Forms / Excel CSV Exporter Import
+          <div className="bg-[#0f1623] border border-slate-800 rounded-xl p-5 space-y-3">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+              <span className="text-sm font-display font-semibold text-white flex items-center gap-2">
+                <FileSpreadsheet className="w-4 h-4 text-amber-400" />
+                <span>Excel / Microsoft Forms CSV Import</span>
               </span>
               <button
+                type="button"
                 onClick={() => {
                   setImportBroker('ms_forms');
-                  setCsvText(SAMPLE_MS_FORMS_CSV);
+                  setCsvText('Stock,Exchange,Shares,Entry Price,Notes\n');
                 }}
-                className="px-2 py-0.5 border border-[#1b2b3e] bg-[#04070c] text-[10px] text-amber-300"
+                className="text-xs text-amber-300 hover:underline"
               >
-                Load Forms Template
+                Insert Header Format
               </button>
             </div>
-            <p className="text-[11px] font-sans text-slate-400">
-              Export responses from Microsoft Forms ("Open in Excel" → Save as CSV or copy TSV columns) with columns <code className="text-slate-200">Stock, Exchange, Shares, Entry Price, Notes</code> and import directly into your live Cloud SQL portfolio.
+            <p className="text-xs text-slate-400">
+              Export your Excel or Microsoft Forms spreadsheet as CSV (<code className="text-slate-200">Stock, Exchange, Shares, Entry Price, Notes</code>) and paste below.
             </p>
             <textarea
               value={csvText}
               onChange={(e) => setCsvText(e.target.value)}
-              rows={6}
-              className="w-full bg-[#04070c] border border-[#1b2b3e] p-2 text-[11px] text-slate-200 font-mono"
+              rows={5}
+              placeholder="Paste CSV rows here..."
+              className="w-full bg-[#090d16] border border-slate-700 rounded-lg p-2.5 text-xs font-mono text-slate-200"
             />
             <button
-              disabled={busy}
+              disabled={busyKey !== null || !csvText.trim()}
               onClick={() => {
                 setImportBroker('ms_forms');
                 handleImportCsv();
               }}
-              className="px-3 py-1.5 bg-amber-600/80 hover:bg-amber-500 text-white font-semibold"
+              className="px-4 py-2 bg-teal-600 hover:bg-teal-500 disabled:opacity-40 text-white text-xs font-semibold rounded-lg"
             >
-              Ingest Microsoft Forms / Excel Sheet
+              Import Spreadsheet CSV
             </button>
           </div>
         </div>
       )}
 
-      {/* TAB 3: OUTBOUND APP WEBHOOKS (n8n, Slack, Discord, MS Teams, Zapier) */}
+      {/* TAB 4: OUTBOUND WEBHOOKS */}
       {subTab === 'webhooks' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
-          <form onSubmit={handleCreateWebhook} className="lg:col-span-5 bg-[#080c12] border border-[#162231] p-3 space-y-2.5">
-            <div className="text-teal-300 font-semibold uppercase border-b border-[#162231] pb-1.5 flex items-center gap-1.5">
-              <Link2 className="w-3.5 h-3.5" />
-              <span>Register App Webhook (n8n · Slack · Discord · Teams)</span>
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <form onSubmit={handleCreateWebhook} className="lg:col-span-5 bg-[#0f1623] border border-slate-800 rounded-xl p-4 space-y-3">
+            <div className="text-sm font-display font-semibold text-white border-b border-slate-800 pb-2 flex items-center gap-2">
+              <Link2 className="w-4 h-4 text-teal-400" />
+              <span>Register Alert Webhook</span>
             </div>
-            <div>
-              <label className="block text-[10px] text-slate-400 mb-1">TARGET PLATFORM</label>
+            <label className="block">
+              <span className="text-xs text-slate-400">Platform</span>
               <select
                 value={hookType}
                 onChange={(e) => setHookType(e.target.value as any)}
-                className="w-full bg-[#04070c] border border-[#1b2b3e] px-2 py-1 text-[11px]"
+                className="mt-1 w-full bg-[#090d16] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
               >
                 <option value="n8n">n8n Automation Workflow</option>
                 <option value="slack">Slack Incoming Webhook</option>
                 <option value="discord">Discord Channel Webhook</option>
-                <option value="msteams">Microsoft Teams / Power Automate</option>
-                <option value="ms_forms">Microsoft Power Platform Endpoint</option>
-                <option value="webhook">Zapier / Make / Generic HTTPS Webhook</option>
+                <option value="msteams">Microsoft Teams</option>
+                <option value="webhook">Generic HTTPS Webhook</option>
               </select>
-            </div>
-            <div>
-              <label className="block text-[10px] text-slate-400 mb-1">CONNECTION LABEL</label>
+            </label>
+            <label className="block">
+              <span className="text-xs text-slate-400">Connection Label</span>
               <input
                 value={hookLabel}
                 onChange={(e) => setHookLabel(e.target.value)}
+                placeholder="e.g. Portfolio Risk Desk Alert"
                 required
-                className="w-full bg-[#04070c] border border-[#1b2b3e] px-2 py-1 text-[11px]"
+                className="mt-1 w-full bg-[#090d16] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
               />
-            </div>
-            <div>
-              <label className="block text-[10px] text-slate-400 mb-1">PUBLIC HTTPS WEBHOOK URL</label>
+            </label>
+            <label className="block">
+              <span className="text-xs text-slate-400">Public HTTPS Webhook URL</span>
               <input
                 type="url"
                 value={hookUrl}
                 onChange={(e) => setHookUrl(e.target.value)}
-                placeholder="https://hooks.slack.com/services/... or https://your-n8n.app/webhook/..."
+                placeholder="https://hooks.slack.com/services/..."
                 required
-                className="w-full bg-[#04070c] border border-[#1b2b3e] px-2 py-1 text-[11px]"
+                className="mt-1 w-full bg-[#090d16] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white"
               />
-              <p className="text-[10px] text-slate-500 mt-1">
-                Private/localhost IP addresses are automatically blocked by server validation.
-              </p>
-            </div>
-            <div>
-              <label className="block text-[10px] text-slate-400 mb-1">EVENT PAYLOAD SCOPE</label>
+            </label>
+            <label className="block">
+              <span className="text-xs text-slate-400">Payload Scope</span>
               <select
                 value={hookScope}
                 onChange={(e) => setHookScope(e.target.value)}
-                className="w-full bg-[#04070c] border border-[#1b2b3e] px-2 py-1 text-[11px]"
+                className="mt-1 w-full bg-[#090d16] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
               >
-                <option value="alerts_and_summary">Critical Liquidity Alerts + Portfolio Digest</option>
-                <option value="regime_shifts_only">HMM Regime Shift Events</option>
-                <option value="portfolio_pnl">Live Broker Portfolio Summary</option>
+                <option value="alerts_and_summary">Critical Liquidity Alerts &amp; Digest</option>
+                <option value="regime_shifts_only">Regime Shift Events</option>
+                <option value="portfolio_pnl">Portfolio Summary</option>
               </select>
-            </div>
+            </label>
             <button
               type="submit"
-              disabled={busy}
-              className="px-3 py-1.5 bg-teal-600/80 hover:bg-teal-500 text-white font-semibold"
+              disabled={busyKey !== null}
+              className="px-4 py-2 bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold rounded-lg"
             >
-              Save App Webhook
+              Save Webhook
             </button>
           </form>
 
-          <div className="lg:col-span-7 bg-[#080c12] border border-[#162231] p-3 space-y-2.5">
-            <div className="flex items-center justify-between border-b border-[#162231] pb-1.5">
-              <span className="text-amber-400 font-semibold uppercase">Connected App Channels ({webhooks.length})</span>
+          <div className="lg:col-span-7 bg-[#0f1623] border border-slate-800 rounded-xl p-4 space-y-3">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+              <span className="text-sm font-display font-semibold text-white">
+                Connected Channels ({webhooks.length})
+              </span>
               <button
-                disabled={busy || webhooks.length === 0}
+                disabled={busyKey !== null || webhooks.length === 0}
                 onClick={handleBroadcastAlerts}
-                className="px-2.5 py-1 bg-amber-600/80 hover:bg-amber-500 text-white text-[10px] font-semibold flex items-center gap-1 disabled:opacity-40"
+                className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white text-xs font-medium rounded-lg flex items-center gap-1.5 disabled:opacity-40"
               >
-                <Send className="w-3 h-3" />
-                <span>Broadcast Live Stress Alerts</span>
+                <Send className="w-3.5 h-3.5 text-teal-400" />
+                <span>Send Live Digest</span>
               </button>
             </div>
             {webhooks.length === 0 ? (
-              <div className="py-8 text-center text-slate-500 font-sans">
-                No external webhook endpoints saved yet. Add an n8n, Slack, Discord, Microsoft Teams, or Zapier URL on the left.
+              <div className="py-10 text-center text-xs text-slate-500">
+                No outbound webhook endpoints registered yet.
               </div>
             ) : (
               <div className="space-y-2">
                 {webhooks.map((w) => (
-                  <div key={w.id} className="bg-[#04070c] border border-[#162231] p-2.5 flex items-center justify-between gap-2">
+                  <div key={w.id} className="bg-[#090d16] border border-slate-800 rounded-lg p-3 flex items-center justify-between gap-3">
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="px-1.5 py-0.5 bg-sky-500/15 border border-sky-500/40 text-sky-300 text-[10px] uppercase">
-                          {w.appType}
-                        </span>
-                        <span className="font-semibold text-slate-100 truncate">{w.label}</span>
+                      <div className="flex items-center gap-2 text-xs">
+                        <span className="uppercase text-sky-400 font-semibold">{w.appType}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-medium text-white truncate">{w.label}</span>
                       </div>
-                      <div className="text-[10px] text-slate-500 truncate mt-0.5">{w.endpointUrl}</div>
-                      <div className="text-[10px] text-slate-500 mt-0.5">
-                        Scope: {w.eventScope} · Last triggered:{' '}
-                        {w.lastTriggeredAt ? new Date(w.lastTriggeredAt).toLocaleString() : 'Never'}
-                      </div>
+                      <div className="text-[11px] font-mono text-slate-400 truncate mt-0.5">{w.endpointUrl}</div>
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex items-center gap-2 shrink-0">
                       <button
-                        disabled={busy}
+                        disabled={busyKey !== null}
                         onClick={() => handleTestWebhook(w.id)}
-                        className="px-2 py-1 border border-[#1b2b3e] hover:border-teal-500 text-teal-300 text-[10px]"
+                        className="px-2.5 py-1 border border-slate-700 hover:border-teal-500 rounded text-xs text-teal-300"
                       >
-                        Test Ping
+                        Test
                       </button>
                       <button
-                        disabled={busy}
+                        disabled={busyKey !== null}
                         onClick={() => handleDeleteWebhook(w.id)}
-                        className="p-1 text-slate-500 hover:text-red-400"
+                        className="p-1 text-slate-400 hover:text-red-400"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -935,44 +1275,31 @@ export const IntegrationsHubView: React.FC<Props> = ({
         </div>
       )}
 
-      {/* TAB 4: CONNECTORS & BRIDGES STATUS */}
+      {/* TAB 5: CONNECTORS OVERVIEW */}
       {subTab === 'adapters' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {connectors.map((c) => (
-            <div key={c.id} className="bg-[#080c12] border border-[#162231] p-3 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="font-bold text-slate-100">{c.name}</span>
-                {c.configured ? (
-                  <span className="flex items-center gap-1 text-[10px] text-emerald-400">
-                    <CheckCircle2 className="w-3 h-3" />
-                    {c.mode}
-                  </span>
-                ) : (
-                  <span className="flex items-center gap-1 text-[10px] text-amber-300">
-                    <AlertTriangle className="w-3 h-3" />
-                    {c.mode}
-                  </span>
-                )}
+            <div key={c.id} className="bg-[#0f1623] border border-slate-800 rounded-xl p-4 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-display font-semibold text-sm text-white">{c.name}</span>
+                <span className={`text-xs font-medium ${c.configured ? 'text-emerald-400' : 'text-amber-300'}`}>
+                  {c.mode}
+                </span>
               </div>
-              <p className="text-[11px] font-sans text-slate-400 leading-relaxed">{c.description}</p>
-              {c.requiredEnvVars?.length > 0 && (
-                <div className="text-[10px] text-slate-500 border-t border-[#162231] pt-1.5">
-                  Server Secrets: {c.requiredEnvVars.join(', ')}
-                </div>
-              )}
+              <p className="text-xs text-slate-400 leading-relaxed">{c.description}</p>
             </div>
           ))}
 
-          <div className="bg-[#080c12] border border-teal-500/30 p-3 space-y-2">
-            <div className="font-bold text-teal-300">Google Workspace Bridge (Active)</div>
-            <p className="text-[11px] font-sans text-slate-400 leading-relaxed">
-              Export a quantitative memo for <strong className="text-slate-200">{activeSymbol}</strong> directly to Google Docs, schedule a follow-up in Google Tasks, or send a stress alert via Gmail.
+          <div className="bg-[#0f1623] border border-teal-500/40 rounded-xl p-4 space-y-2.5">
+            <div className="font-display font-semibold text-sm text-white">Google Workspace &amp; Cloud Notes</div>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              Export quantitative memos for <strong className="text-slate-200">{activeSymbol}</strong> to Google Docs, schedule follow-ups in Google Tasks, or store private Cloud Notes.
             </p>
             <button
               onClick={() => onNavigateModule('workspace')}
-              className="px-3 py-1 bg-teal-600/80 hover:bg-teal-500 text-white text-[11px] font-semibold"
+              className="px-3.5 py-1.5 bg-teal-600 hover:bg-teal-500 text-white text-xs font-medium rounded-lg"
             >
-              Open Google Workspace Hub
+              Open Workspace
             </button>
           </div>
         </div>

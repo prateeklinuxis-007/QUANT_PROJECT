@@ -9,6 +9,7 @@ interface MarketOverviewViewProps {
   onSelectSymbol: (symbol: string) => void;
   onNavigateModule: (mod: any) => void;
   layoutPreset: string;
+  userRole?: 'admin' | 'user';
   onUniverseChanged?: () => void;
 }
 
@@ -22,13 +23,13 @@ type OverviewPanelId =
   | 'scratchpad';
 
 const PANEL_CATALOG: Array<{ id: OverviewPanelId; label: string; defaultSpan: 1 | 2 }> = [
-  { id: 'holdings', label: 'Universe Holdings & Liquidity', defaultSpan: 1 },
+  { id: 'holdings', label: 'Universe Liquidity & Price Table', defaultSpan: 1 },
   { id: 'performance', label: 'Market Liquidity & Vol Performance', defaultSpan: 1 },
-  { id: 'treemap', label: 'Cross-Stock Liquidity Treemap', defaultSpan: 1 },
+  { id: 'treemap', label: 'Cross-Stock Market Heatmap', defaultSpan: 1 },
   { id: 'alerts', label: 'Recent Alerts & Anomalies', defaultSpan: 1 },
-  { id: 'microcharts', label: 'Stock Micro Charts', defaultSpan: 1 },
-  { id: 'ranking', label: 'Ranked Stress Leaders', defaultSpan: 1 },
-  { id: 'scratchpad', label: 'Research Scratchpad', defaultSpan: 1 },
+  { id: 'microcharts', label: 'Stock Trend Sparklines', defaultSpan: 1 },
+  { id: 'ranking', label: 'Top Liquidity Stress Leaders', defaultSpan: 1 },
+  { id: 'scratchpad', label: 'Research Notes Scratchpad', defaultSpan: 1 },
 ];
 
 const DEFAULT_ACTIVE_PANELS: OverviewPanelId[] = [
@@ -57,7 +58,7 @@ const SparklineSvg: React.FC<{ values: number[]; positive: boolean }> = ({ value
   const stroke = positive ? '#10b981' : '#ef4444';
   return (
     <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} className="inline-block overflow-visible">
-      <polyline fill="none" stroke={stroke} strokeWidth="1.4" points={coords} />
+      <polyline fill="none" stroke={stroke} strokeWidth="1.5" points={coords} />
     </svg>
   );
 };
@@ -67,6 +68,7 @@ export const MarketOverviewView: React.FC<MarketOverviewViewProps> = ({
   onSelectSymbol,
   onNavigateModule,
   layoutPreset,
+  userRole = 'user',
   onUniverseChanged,
 }) => {
   const [data, setData] = useState<any>(null);
@@ -96,10 +98,10 @@ export const MarketOverviewView: React.FC<MarketOverviewViewProps> = ({
   const [dragSource, setDragSource] = useState<OverviewPanelId | null>(null);
   const [addMenuOpen, setAddMenuOpen] = useState(false);
 
-  // Panel-local interactive filters
   const [holdingsFilter, setHoldingsFilter] = useState('');
   const [sectorFilter, setSectorFilter] = useState('ALL');
   const [perfMetric, setPerfMetric] = useState<'score' | 'vol' | 'turnover'>('score');
+  const [perfChartStyle, setPerfChartStyle] = useState<'area' | 'line' | 'bar'>('area');
   const [alertFilter, setAlertFilter] = useState('');
   const [alertSeverity, setAlertSeverity] = useState<'ALL' | 'critical' | 'warning' | 'info'>('ALL');
   const [treemapMode, setTreemapMode] = useState<'stress' | 'return'>('stress');
@@ -151,7 +153,7 @@ export const MarketOverviewView: React.FC<MarketOverviewViewProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'slit_overview_layout.json';
+    a.download = 'syantex_overview_layout.json';
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -201,16 +203,21 @@ export const MarketOverviewView: React.FC<MarketOverviewViewProps> = ({
   }, [heatmapRows, holdingsFilter, sectorFilter]);
 
   if (loading) {
-    return (
-      <div className="p-4 text-xs font-mono text-slate-400">
-        Loading NSE Quantitative Terminal Overview...
-      </div>
-    );
+    return <div className="p-6 text-sm text-slate-400">Loading market overview...</div>;
   }
+
   if (error || !data) {
     return (
-      <div className="p-4 text-xs font-mono text-red-400 border border-red-900/40 bg-red-950/20 m-2">
-        Overview load error: {error}
+      <div className="p-6">
+        <div className="rounded-xl border border-red-900/50 bg-red-950/20 p-4 text-sm text-red-200 flex items-center justify-between gap-4">
+          <span>Unable to load market overview: {error}</span>
+          <button
+            onClick={loadOverview}
+            className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-medium"
+          >
+            Retry
+          </button>
+        </div>
       </div>
     );
   }
@@ -232,6 +239,103 @@ export const MarketOverviewView: React.FC<MarketOverviewViewProps> = ({
 
   const availableToAdd = PANEL_CATALOG.filter((p) => !activePanels.includes(p.id));
 
+  const formatRowTurnover = (r: any) => {
+    if (r.turnoverCr == null) return '—';
+    if (r.currency === 'USD') {
+      // r.turnoverCr is turnover / 1e7 -> convert to Millions USD (x 10)
+      return `$${(r.turnoverCr * 10).toFixed(1)}M`;
+    }
+    return `₹${r.turnoverCr.toFixed(1)}Cr`;
+  };
+
+  const totalTreemapWeight = heatmapRows.reduce((s, r) => s + Math.max(r.turnoverCr ?? 10, 10), 0);
+
+  const buildPerfData = () => {
+    if (perfMetric === 'score') {
+      const y = hist.map((d: any) => d.avgLiquidityScore);
+      const meanLine = {
+        x: dates,
+        y: dates.map(() => Number(avgHistScore.toFixed(2))),
+        type: 'scatter',
+        mode: 'lines',
+        name: `Mean (${avgHistScore.toFixed(1)})`,
+        line: { color: '#64748b', width: 1.2, dash: 'dot' },
+      };
+      if (perfChartStyle === 'bar') {
+        return [{ x: dates, y, type: 'bar', name: 'Market Liquidity Score', marker: { color: '#f59e0b' } }, meanLine];
+      }
+      return [
+        {
+          x: dates,
+          y,
+          type: 'scatter',
+          mode: 'lines',
+          ...(perfChartStyle === 'area' ? { fill: 'tozeroy', fillcolor: 'rgba(245, 158, 11, 0.1)' } : {}),
+          name: 'Market Liquidity Score',
+          line: { color: '#f59e0b', width: 2 },
+        },
+        meanLine,
+      ];
+    }
+
+    if (perfMetric === 'vol') {
+      const traceType = perfChartStyle === 'bar' ? 'bar' : 'scatter';
+      return [
+        {
+          x: dates,
+          y: hist.map((d: any) => d.avgGarchVolPct),
+          type: traceType,
+          mode: 'lines',
+          name: 'Universe GARCH (%)',
+          ...(perfChartStyle === 'area' ? { fill: 'tozeroy', fillcolor: 'rgba(245, 158, 11, 0.08)' } : {}),
+          line: { color: '#f59e0b', width: 2 },
+          marker: { color: '#f59e0b' },
+        },
+        {
+          x: dates,
+          y: hist.map((d: any) => d.avgRealisedVolPct),
+          type: traceType,
+          mode: 'lines',
+          name: 'Universe RV20 (%)',
+          line: { color: '#14b8a6', width: 1.6 },
+          marker: { color: '#14b8a6' },
+        },
+        {
+          x: dates,
+          y: hist.map((d: any) => d.benchmarkVolPct),
+          type: 'scatter',
+          mode: 'lines',
+          name: 'NIFTY 50 RV20 (%)',
+          line: { color: '#64748b', width: 1.2, dash: 'dot' },
+        },
+      ];
+    }
+
+    const turnY = hist.map((d: any) => d.totalTurnoverCr);
+    if (perfChartStyle === 'line' || perfChartStyle === 'area') {
+      return [
+        {
+          x: dates,
+          y: turnY,
+          type: 'scatter',
+          mode: 'lines',
+          ...(perfChartStyle === 'area' ? { fill: 'tozeroy', fillcolor: 'rgba(56, 189, 248, 0.12)' } : {}),
+          name: 'Aggregate Turnover',
+          line: { color: '#38bdf8', width: 2 },
+        },
+      ];
+    }
+    return [
+      {
+        x: dates,
+        y: turnY,
+        type: 'bar',
+        name: 'Aggregate Turnover',
+        marker: { color: '#0ea5e9' },
+      },
+    ];
+  };
+
   const renderPanel = (id: OverviewPanelId) => {
     const spanClass = widePanels[id] ? 'lg:col-span-2' : '';
     const toggleSpan = () => setWidePanels((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -242,7 +346,7 @@ export const MarketOverviewView: React.FC<MarketOverviewViewProps> = ({
         return (
           <TerminalPanel
             key="holdings"
-            title="Universe Liquidity & Holdings"
+            title="Tracked Equities & Liquidity"
             className={spanClass}
             spanWide={!!widePanels[id]}
             onToggleSpan={toggleSpan}
@@ -251,21 +355,21 @@ export const MarketOverviewView: React.FC<MarketOverviewViewProps> = ({
             onDragStart={() => setDragSource('holdings')}
             onDragOver={(e) => e.preventDefault()}
             onDrop={() => handleDrop('holdings')}
-            onExportCsv={() => downloadCsv('nse_universe_liquidity.csv', filteredHoldings)}
+            onExportCsv={() => downloadCsv('syantex_universe_liquidity.csv', filteredHoldings)}
             noPadding
           >
-            <div className="p-1.5 border-b border-[#162231] flex items-center gap-1.5 bg-[#060a0f]">
+            <div className="p-2.5 border-b border-slate-800/80 flex items-center gap-2 bg-slate-950/40">
               <input
                 type="text"
                 value={holdingsFilter}
                 onChange={(e) => setHoldingsFilter(e.target.value)}
                 placeholder="Filter symbol or company..."
-                className="flex-1 bg-[#04070c] border border-[#162231] px-2 py-0.5 text-[11px] font-mono text-slate-200 focus:outline-none focus:border-sky-500"
+                className="flex-1 rounded-lg bg-slate-950 border border-slate-800 px-2.5 py-1 text-xs text-slate-200 focus:outline-none focus:border-teal-500"
               />
               <select
                 value={sectorFilter}
                 onChange={(e) => setSectorFilter(e.target.value)}
-                className="bg-[#04070c] border border-[#162231] px-1.5 py-0.5 text-[10px] font-mono text-slate-300"
+                className="rounded-lg bg-slate-950 border border-slate-800 px-2 py-1 text-xs text-slate-300"
               >
                 {sectors.map((s) => (
                   <option key={s} value={s}>
@@ -274,52 +378,54 @@ export const MarketOverviewView: React.FC<MarketOverviewViewProps> = ({
                 ))}
               </select>
             </div>
-            <div className="max-h-[265px] overflow-auto">
-              <table className="w-full text-[11px] font-mono border-collapse">
-                <thead className="sticky top-0 bg-[#060a0f] text-slate-400 border-b border-[#162231]">
+            <div className="max-h-[275px] overflow-auto">
+              <table className="w-full text-xs border-collapse">
+                <thead className="sticky top-0 bg-[#0b111b] text-slate-400 border-b border-slate-800">
                   <tr>
-                    <th className="text-left py-1 px-2">Symbol</th>
-                    <th className="text-left py-1 px-2">Company</th>
-                    <th className="text-right py-1 px-2">Last</th>
-                    <th className="text-right py-1 px-2">Turn Cr</th>
-                    <th className="text-right py-1 px-2">Liq</th>
-                    <th className="py-1 px-1"></th>
+                    <th className="text-left py-2 px-3 font-medium">Symbol</th>
+                    <th className="text-left py-2 px-3 font-medium">Company</th>
+                    <th className="text-right py-2 px-3 font-medium">Last</th>
+                    <th className="text-right py-2 px-3 font-medium">Turnover</th>
+                    <th className="text-right py-2 px-3 font-medium">Liq Score</th>
+                    {userRole === 'admin' && <th className="py-2 px-2"></th>}
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#111b27]">
+                <tbody className="divide-y divide-slate-800/50 font-mono tabular-nums">
                   {filteredHoldings.map((r) => (
                     <tr
                       key={r.symbol}
                       onClick={() => onSelectSymbol(r.symbol)}
-                      className="hover:bg-[#0e1724] cursor-pointer group"
+                      className="hover:bg-slate-800/40 cursor-pointer group"
                     >
-                      <td className="py-1 px-2 font-semibold text-slate-100 group-hover:text-teal-300">
+                      <td className="py-2 px-3 font-semibold text-slate-100 group-hover:text-teal-300">
                         <span>{r.symbol}</span>
                         {r.currency && r.currency !== 'INR' && (
-                          <span className="ml-1 text-[9px] text-sky-400 font-normal">{r.exchange ?? 'USD'}</span>
+                          <span className="ml-1.5 text-[10px] text-sky-400 font-normal">{r.exchange ?? 'USD'}</span>
                         )}
                       </td>
-                      <td className="py-1 px-2 text-slate-400 truncate max-w-[140px]">
+                      <td className="py-2 px-3 font-sans text-slate-400 truncate max-w-[140px]">
                         {r.companyName}
                       </td>
-                      <td className="py-1 px-2 text-right text-slate-200">
+                      <td className="py-2 px-3 text-right text-slate-200">
                         {r.close != null ? formatMoney(r.close, r.currency) : '—'}
                       </td>
-                      <td className="py-1 px-2 text-right text-slate-300">
-                        {r.turnoverCr != null ? r.turnoverCr.toFixed(1) : '—'}
+                      <td className="py-2 px-3 text-right text-slate-300">
+                        {formatRowTurnover(r)}
                       </td>
-                      <td className={`py-1 px-2 text-right font-semibold ${scoreColorClass(r.liquidityScore)}`}>
+                      <td className={`py-2 px-3 text-right font-semibold ${scoreColorClass(r.liquidityScore)}`}>
                         {r.liquidityScore.toFixed(1)}
                       </td>
-                      <td className="py-1 px-1 text-right">
-                        <button
-                          onClick={(e) => handleRemoveStock(r.symbol, e)}
-                          title={`Remove ${r.symbol} from universe`}
-                          className="opacity-0 group-hover:opacity-100 text-slate-500 hover:text-red-400 p-0.5"
-                        >
-                          <Trash2 className="w-2.5 h-2.5" />
-                        </button>
-                      </td>
+                      {userRole === 'admin' && (
+                        <td className="py-2 px-2 text-right">
+                          <button
+                            onClick={(e) => handleRemoveStock(r.symbol, e)}
+                            title={`Remove ${r.symbol}`}
+                            className="opacity-0 group-hover:opacity-100 text-slate-500 hover:text-red-400 p-1"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </td>
+                      )}
                     </tr>
                   ))}
                 </tbody>
@@ -332,7 +438,7 @@ export const MarketOverviewView: React.FC<MarketOverviewViewProps> = ({
         return (
           <TerminalPanel
             key="performance"
-            title="Market Performance & Vol"
+            title="Market Performance & Volatility"
             className={spanClass}
             spanWide={!!widePanels[id]}
             onToggleSpan={toggleSpan}
@@ -343,90 +449,47 @@ export const MarketOverviewView: React.FC<MarketOverviewViewProps> = ({
             onDrop={() => handleDrop('performance')}
             onExportCsv={() => downloadCsv('market_performance.csv', hist)}
             rightControls={
-              <div className="flex items-center border border-[#162231] bg-[#04070c] text-[10px] font-mono">
-                {(['score', 'vol', 'turnover'] as const).map((m) => (
-                  <button
-                    key={m}
-                    onClick={() => setPerfMetric(m)}
-                    className={`px-1.5 py-0.5 uppercase ${
-                      perfMetric === m ? 'bg-amber-500/20 text-amber-300' : 'text-slate-500 hover:text-slate-300'
-                    }`}
-                  >
-                    {m === 'score' ? 'Liq' : m === 'vol' ? 'Vol' : 'Turn'}
-                  </button>
-                ))}
+              <div className="flex items-center gap-1.5">
+                <div className="flex items-center rounded-md border border-slate-700 bg-slate-950 p-0.5 text-[11px]">
+                  {(['area', 'line', 'bar'] as const).map((t) => (
+                    <button
+                      key={t}
+                      onClick={() => setPerfChartStyle(t)}
+                      className={`px-1.5 py-0.5 rounded capitalize ${
+                        perfChartStyle === t ? 'bg-slate-800 text-slate-100' : 'text-slate-400'
+                      }`}
+                    >
+                      {t}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center rounded-md border border-slate-700 bg-slate-950 p-0.5 text-[11px]">
+                  {(['score', 'vol', 'turnover'] as const).map((m) => (
+                    <button
+                      key={m}
+                      onClick={() => setPerfMetric(m)}
+                      className={`px-2 py-0.5 rounded ${
+                        perfMetric === m ? 'bg-teal-600/30 text-teal-300 font-medium' : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {m === 'score' ? 'Score' : m === 'vol' ? 'Vol' : 'Volume'}
+                    </button>
+                  ))}
+                </div>
               </div>
             }
           >
             <PlotlyChart
-              height={265}
-              data={
-                perfMetric === 'score'
-                  ? [
-                      {
-                        x: dates,
-                        y: hist.map((d: any) => d.avgLiquidityScore),
-                        type: 'scatter',
-                        mode: 'lines',
-                        fill: 'tozeroy',
-                        fillcolor: 'rgba(245, 158, 11, 0.08)',
-                        name: 'Mkt Liquidity Score',
-                        line: { color: '#f59e0b', width: 2 },
-                      },
-                      {
-                        x: dates,
-                        y: dates.map(() => Number(avgHistScore.toFixed(2))),
-                        type: 'scatter',
-                        mode: 'lines',
-                        name: `Mean (${avgHistScore.toFixed(1)})`,
-                        line: { color: '#475569', width: 1, dash: 'dot' },
-                      },
-                    ]
-                  : perfMetric === 'vol'
-                  ? [
-                      {
-                        x: dates,
-                        y: hist.map((d: any) => d.avgGarchVolPct),
-                        type: 'scatter',
-                        mode: 'lines',
-                        name: 'Universe GARCH (%)',
-                        line: { color: '#f59e0b', width: 2 },
-                      },
-                      {
-                        x: dates,
-                        y: hist.map((d: any) => d.avgRealisedVolPct),
-                        type: 'scatter',
-                        mode: 'lines',
-                        name: 'Universe RV20 (%)',
-                        line: { color: '#2dd4bf', width: 1.5 },
-                      },
-                      {
-                        x: dates,
-                        y: hist.map((d: any) => d.benchmarkVolPct),
-                        type: 'scatter',
-                        mode: 'lines',
-                        name: 'NIFTY 50 RV20 (%)',
-                        line: { color: '#64748b', width: 1.2, dash: 'dot' },
-                      },
-                    ]
-                  : [
-                      {
-                        x: dates,
-                        y: hist.map((d: any) => d.totalTurnoverCr),
-                        type: 'bar',
-                        name: 'Est. Turnover (Cr)',
-                        marker: { color: '#0e7490' },
-                      },
-                    ]
-              }
+              height={275}
+              data={buildPerfData()}
               layout={{
                 yaxis: {
                   title:
                     perfMetric === 'score'
-                      ? 'Score (0-100)'
+                      ? 'Liquidity Score (0-100)'
                       : perfMetric === 'vol'
                       ? 'Annual Vol %'
-                      : 'INR Cr',
+                      : 'Aggregate Turnover Index',
                 },
               }}
             />
@@ -437,7 +500,7 @@ export const MarketOverviewView: React.FC<MarketOverviewViewProps> = ({
         return (
           <TerminalPanel
             key="treemap"
-            title="Liquidity & Return Heatmap"
+            title="Market Liquidity & Return Heatmap"
             className={spanClass}
             spanWide={!!widePanels[id]}
             onToggleSpan={toggleSpan}
@@ -447,34 +510,35 @@ export const MarketOverviewView: React.FC<MarketOverviewViewProps> = ({
             onDragOver={(e) => e.preventDefault()}
             onDrop={() => handleDrop('treemap')}
             rightControls={
-              <div className="flex items-center border border-[#162231] bg-[#04070c] text-[10px] font-mono">
+              <div className="flex items-center rounded-md border border-slate-700 bg-slate-950 p-0.5 text-[11px]">
                 <button
                   onClick={() => setTreemapMode('stress')}
-                  className={`px-1.5 py-0.5 ${treemapMode === 'stress' ? 'bg-teal-500/20 text-teal-300' : 'text-slate-500'}`}
+                  className={`px-2 py-0.5 rounded ${treemapMode === 'stress' ? 'bg-teal-600/30 text-teal-300 font-medium' : 'text-slate-400'}`}
                 >
-                  Stress
+                  Stress Score
                 </button>
                 <button
                   onClick={() => setTreemapMode('return')}
-                  className={`px-1.5 py-0.5 ${treemapMode === 'return' ? 'bg-teal-500/20 text-teal-300' : 'text-slate-500'}`}
+                  className={`px-2 py-0.5 rounded ${treemapMode === 'return' ? 'bg-teal-600/30 text-teal-300 font-medium' : 'text-slate-400'}`}
                 >
-                  1D %
+                  1D Return
                 </button>
               </div>
             }
             noPadding
           >
             <PlotlyChart
-              height={295}
+              height={305}
               onClickPoint={(pt) => {
-                if (pt?.label && pt.label !== 'GLOBAL & NSE UNIVERSE') onSelectSymbol(pt.label);
+                if (pt?.label && pt.label !== 'MARKET UNIVERSE') onSelectSymbol(pt.label);
               }}
               data={[
                 {
                   type: 'treemap',
-                  labels: ['GLOBAL & NSE UNIVERSE', ...heatmapRows.map((r) => r.symbol)],
-                  parents: ['', ...heatmapRows.map(() => 'GLOBAL & NSE UNIVERSE')],
-                  values: [0, ...heatmapRows.map((r) => Math.max(r.turnoverCr ?? 10, 10))],
+                  branchvalues: 'total',
+                  labels: ['MARKET UNIVERSE', ...heatmapRows.map((r) => r.symbol)],
+                  parents: ['', ...heatmapRows.map(() => 'MARKET UNIVERSE')],
+                  values: [totalTreemapWeight, ...heatmapRows.map((r) => Math.max(r.turnoverCr ?? 10, 10))],
                   text: [
                     '',
                     ...heatmapRows.map(
@@ -483,10 +547,10 @@ export const MarketOverviewView: React.FC<MarketOverviewViewProps> = ({
                     ),
                   ],
                   textinfo: 'label+text',
-                  textfont: { family: "'JetBrains Mono', monospace", size: 10, color: '#f8fafc' },
+                  textfont: { family: "'DM Sans', sans-serif", size: 11, color: '#f8fafc' },
                   marker: {
                     colors: [
-                      0,
+                      treemapMode === 'stress' ? 35 : 0,
                       ...heatmapRows.map((r) =>
                         treemapMode === 'stress' ? r.liquidityScore : r.dayReturnPct ?? 0
                       ),
@@ -505,12 +569,12 @@ export const MarketOverviewView: React.FC<MarketOverviewViewProps> = ({
                           ],
                     cmin: treemapMode === 'stress' ? 15 : -3.5,
                     cmax: treemapMode === 'stress' ? 80 : 3.5,
-                    line: { width: 1, color: '#04070c' },
+                    line: { width: 1.5, color: '#0b111b' },
                   },
                   hovertemplate: '<b>%{label}</b><br>%{text}<extra></extra>',
                 },
               ]}
-              layout={{ margin: { l: 4, r: 4, t: 4, b: 4 } }}
+              layout={{ margin: { l: 6, r: 6, t: 6, b: 6 } }}
             />
           </TerminalPanel>
         );
@@ -519,7 +583,7 @@ export const MarketOverviewView: React.FC<MarketOverviewViewProps> = ({
         return (
           <TerminalPanel
             key="microcharts"
-            title="Stock Micro Charts"
+            title="Trend Sparklines"
             className={spanClass}
             spanWide={!!widePanels[id]}
             onToggleSpan={toggleSpan}
@@ -530,19 +594,19 @@ export const MarketOverviewView: React.FC<MarketOverviewViewProps> = ({
             onDrop={() => handleDrop('microcharts')}
             noPadding
           >
-            <div className="max-h-[295px] overflow-auto">
-              <table className="w-full text-[11px] font-mono border-collapse">
-                <thead className="sticky top-0 bg-[#060a0f] text-slate-400 border-b border-[#162231]">
+            <div className="max-h-[305px] overflow-auto">
+              <table className="w-full text-xs border-collapse">
+                <thead className="sticky top-0 bg-[#0b111b] text-slate-400 border-b border-slate-800">
                   <tr>
-                    <th className="text-left py-1 px-2">Symbol</th>
-                    <th className="text-center py-1 px-2">Trend</th>
-                    <th className="text-right py-1 px-2">Last</th>
-                    <th className="text-right py-1 px-2">1D %</th>
-                    <th className="text-right py-1 px-2">Liq</th>
-                    <th className="text-right py-1 px-2">RV20%</th>
+                    <th className="text-left py-2 px-3 font-medium">Symbol</th>
+                    <th className="text-center py-2 px-2 font-medium">Trend</th>
+                    <th className="text-right py-2 px-3 font-medium">Last</th>
+                    <th className="text-right py-2 px-3 font-medium">1D %</th>
+                    <th className="text-right py-2 px-3 font-medium">Score</th>
+                    <th className="text-right py-2 px-3 font-medium">Vol %</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#111b27]">
+                <tbody className="divide-y divide-slate-800/50 font-mono tabular-nums">
                   {heatmapRows.map((r) => {
                     const closes: number[] = r.sparklineCloses ?? [r.close ?? 0];
                     const netPositive = closes.length > 1 ? closes[closes.length - 1] >= closes[0] : (r.dayReturnPct ?? 0) >= 0;
@@ -550,27 +614,27 @@ export const MarketOverviewView: React.FC<MarketOverviewViewProps> = ({
                       <tr
                         key={r.symbol}
                         onClick={() => onSelectSymbol(r.symbol)}
-                        className="hover:bg-[#0e1724] cursor-pointer"
+                        className="hover:bg-slate-800/40 cursor-pointer"
                       >
-                        <td className="py-1 px-2 font-semibold text-slate-100">
+                        <td className="py-2 px-3 font-semibold text-slate-100">
                           {r.symbol}
                           {r.currency && r.currency !== 'INR' && (
-                            <span className="ml-1 text-[9px] text-sky-400 font-normal">{r.exchange ?? 'USD'}</span>
+                            <span className="ml-1.5 text-[10px] text-sky-400 font-normal">{r.exchange ?? 'USD'}</span>
                           )}
                         </td>
-                        <td className="py-1 px-2 text-center">
+                        <td className="py-2 px-2 text-center">
                           <SparklineSvg values={closes} positive={netPositive} />
                         </td>
-                        <td className="py-1 px-2 text-right text-slate-200">
+                        <td className="py-2 px-3 text-right text-slate-200">
                           {r.close != null ? formatMoney(r.close, r.currency) : '—'}
                         </td>
-                        <td className={`py-1 px-2 text-right ${(r.dayReturnPct ?? 0) >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                        <td className={`py-2 px-3 text-right ${(r.dayReturnPct ?? 0) >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
                           {r.dayReturnPct >= 0 ? `+${r.dayReturnPct.toFixed(2)}` : r.dayReturnPct.toFixed(2)}%
                         </td>
-                        <td className={`py-1 px-2 text-right font-semibold ${scoreColorClass(r.liquidityScore)}`}>
+                        <td className={`py-2 px-3 text-right font-semibold ${scoreColorClass(r.liquidityScore)}`}>
                           {r.liquidityScore.toFixed(1)}
                         </td>
-                        <td className="py-1 px-2 text-right text-slate-300">
+                        <td className="py-2 px-3 text-right text-slate-300">
                           {r.realisedVolPct != null ? r.realisedVolPct.toFixed(1) : '—'}
                         </td>
                       </tr>
@@ -598,54 +662,54 @@ export const MarketOverviewView: React.FC<MarketOverviewViewProps> = ({
             rightControls={
               <button
                 onClick={() => onNavigateModule('alerts')}
-                className="text-[10px] font-mono text-teal-400 hover:underline px-1"
+                className="text-xs text-teal-400 hover:underline px-1"
               >
-                All Alerts
+                View all
               </button>
             }
             noPadding
           >
-            <div className="p-1.5 border-b border-[#162231] flex items-center gap-1.5 bg-[#060a0f]">
+            <div className="p-2.5 border-b border-slate-800/80 flex items-center gap-2 bg-slate-950/40">
               <select
                 value={alertSeverity}
                 onChange={(e) => setAlertSeverity(e.target.value as any)}
-                className="bg-[#04070c] border border-[#162231] px-1.5 py-0.5 text-[10px] font-mono text-slate-300"
+                className="rounded-lg bg-slate-950 border border-slate-800 px-2 py-1 text-xs text-slate-300"
               >
-                <option value="ALL">All</option>
-                <option value="critical">CRITICAL</option>
-                <option value="warning">WARNING</option>
-                <option value="info">INFO</option>
+                <option value="ALL">All Levels</option>
+                <option value="critical">Critical</option>
+                <option value="warning">Warning</option>
+                <option value="info">Info</option>
               </select>
               <input
                 type="text"
                 value={alertFilter}
                 onChange={(e) => setAlertFilter(e.target.value)}
                 placeholder="Search symbol or metric..."
-                className="flex-1 bg-[#04070c] border border-[#162231] px-2 py-0.5 text-[11px] font-mono text-slate-200 focus:outline-none"
+                className="flex-1 rounded-lg bg-slate-950 border border-slate-800 px-2.5 py-1 text-xs text-slate-200 focus:outline-none focus:border-teal-500"
               />
             </div>
-            <div className="max-h-[260px] overflow-auto">
-              <table className="w-full text-[11px] font-mono border-collapse">
-                <thead className="sticky top-0 bg-[#060a0f] text-slate-400 border-b border-[#162231]">
+            <div className="max-h-[265px] overflow-auto">
+              <table className="w-full text-xs border-collapse">
+                <thead className="sticky top-0 bg-[#0b111b] text-slate-400 border-b border-slate-800">
                   <tr>
-                    <th className="text-left py-1 px-2">Date</th>
-                    <th className="text-left py-1 px-2">Symbol</th>
-                    <th className="text-left py-1 px-2">Level</th>
-                    <th className="text-left py-1 px-2">Metric</th>
-                    <th className="text-right py-1 px-2">Val / Th</th>
+                    <th className="text-left py-2 px-3 font-medium">Date</th>
+                    <th className="text-left py-2 px-3 font-medium">Symbol</th>
+                    <th className="text-left py-2 px-3 font-medium">Severity</th>
+                    <th className="text-left py-2 px-3 font-medium">Metric</th>
+                    <th className="text-right py-2 px-3 font-medium">Val / Th</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#111b27]">
+                <tbody className="divide-y divide-slate-800/50 font-mono tabular-nums">
                   {filteredAlerts.slice(0, 20).map((a: any) => (
                     <tr
                       key={a.id}
                       onClick={() => onSelectSymbol(a.symbol)}
-                      className="hover:bg-[#0e1724] cursor-pointer"
+                      className="hover:bg-slate-800/40 cursor-pointer"
                     >
-                      <td className="py-1 px-2 text-slate-500">{a.dataDate}</td>
-                      <td className="py-1 px-2 font-semibold text-slate-100">{a.symbol}</td>
+                      <td className="py-2 px-3 text-slate-400">{a.dataDate}</td>
+                      <td className="py-2 px-3 font-semibold text-slate-100">{a.symbol}</td>
                       <td
-                        className={`py-1 px-2 font-semibold ${
+                        className={`py-2 px-3 font-semibold ${
                           a.severity === 'critical'
                             ? 'text-red-400'
                             : a.severity === 'warning'
@@ -655,10 +719,10 @@ export const MarketOverviewView: React.FC<MarketOverviewViewProps> = ({
                       >
                         {a.severity.toUpperCase()}
                       </td>
-                      <td className="py-1 px-2 text-slate-300 truncate max-w-[140px]">
+                      <td className="py-2 px-3 font-sans text-slate-300 truncate max-w-[140px]">
                         {a.metricName}
                       </td>
-                      <td className="py-1 px-2 text-right text-slate-300">
+                      <td className="py-2 px-3 text-right text-slate-300">
                         {a.metricValue}/{a.threshold}
                       </td>
                     </tr>
@@ -673,7 +737,7 @@ export const MarketOverviewView: React.FC<MarketOverviewViewProps> = ({
         return (
           <TerminalPanel
             key="ranking"
-            title="Ranked Stress Leaders"
+            title="Highest Liquidity Stress Leaders"
             className={spanClass}
             spanWide={!!widePanels[id]}
             onToggleSpan={toggleSpan}
@@ -684,25 +748,25 @@ export const MarketOverviewView: React.FC<MarketOverviewViewProps> = ({
             onDrop={() => handleDrop('ranking')}
             onExportCsv={() => downloadCsv('ranked_stress_leaders.csv', rankedDeteriorating)}
           >
-            <div className="space-y-1 max-h-[275px] overflow-y-auto">
+            <div className="space-y-2 max-h-[275px] overflow-y-auto">
               {rankedDeteriorating.map((item: any) => (
                 <button
                   key={item.symbol}
                   onClick={() => onSelectSymbol(item.symbol)}
-                  className="w-full text-left hover:bg-[#0e1724] px-1.5 py-1 transition-colors"
+                  className="w-full text-left rounded-lg hover:bg-slate-800/50 px-2.5 py-2 transition-colors"
                 >
-                  <div className="flex items-center justify-between text-[11px] font-mono">
+                  <div className="flex items-center justify-between text-xs font-mono tabular-nums">
                     <span className="font-semibold text-slate-100">{item.symbol}</span>
-                    <span className="text-[10px] text-slate-400">
+                    <span className="text-xs text-slate-400">
                       AmiZ {(item.amihudZ ?? 0).toFixed(2)} · RV {(item.relVolume20 ?? 1).toFixed(2)}x ·{' '}
                       <span className={scoreColorClass(item.liquidityScore)}>
                         {item.liquidityScore.toFixed(1)}
                       </span>
                     </span>
                   </div>
-                  <div className="w-full h-1 bg-[#04070c] mt-0.5">
+                  <div className="w-full h-1.5 rounded-full bg-slate-900 mt-1.5 overflow-hidden">
                     <div
-                      className={`h-full ${
+                      className={`h-full rounded-full ${
                         item.liquidityScore >= 65
                           ? 'bg-red-500'
                           : item.liquidityScore >= 50
@@ -738,8 +802,8 @@ export const MarketOverviewView: React.FC<MarketOverviewViewProps> = ({
                 setScratchText(e.target.value);
                 localStorage.setItem('slit_scratchpad', e.target.value);
               }}
-              placeholder="Write intraday observations, thesis notes, or custom parameter logs (saved automatically)..."
-              className="w-full h-[265px] bg-[#04070c] border border-[#162231] p-2 text-xs font-mono text-slate-200 focus:outline-none focus:border-sky-500 resize-none"
+              placeholder="Capture market observations or strategy parameters..."
+              className="w-full h-[265px] rounded-lg bg-slate-950 border border-slate-800 p-3 text-xs text-slate-200 focus:outline-none focus:border-teal-500 resize-none"
             />
           </TerminalPanel>
         );
@@ -747,24 +811,62 @@ export const MarketOverviewView: React.FC<MarketOverviewViewProps> = ({
   };
 
   return (
-    <div className="p-1.5 space-y-1.5 bg-[#04070c]">
-      {/* Reference-2 Layout Action Strip */}
-      <div className="bg-[#060a0f] border border-[#162231] px-2.5 py-1 flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono">
-        <div className="flex items-center gap-1.5 relative">
-          <span className="text-amber-500/80">::</span>
-          <span className="text-slate-300 font-semibold uppercase tracking-wider">WORKSPACE CONTROLS</span>
+    <div className="space-y-4">
+      {/* Market Summary Strip */}
+      <div className="rounded-xl bg-[#0b111b] border border-slate-800/80 overflow-hidden">
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 divide-x divide-y lg:divide-y-0 divide-slate-800/70">
+          <div className="p-3.5">
+            <div className="text-[11px] text-slate-400">Latest Session</div>
+            <div className="text-sm font-mono tabular-nums font-semibold text-slate-100 mt-1">{summary.latestDate ?? 'N/A'}</div>
+          </div>
+          <div className="p-3.5">
+            <div className="text-[11px] text-slate-400">Liquidity Index</div>
+            <div className={`text-sm font-mono tabular-nums font-semibold mt-1 ${scoreColorClass(summary.marketLiquidityScore)}`}>
+              {summary.marketLiquidityScore} / 100
+            </div>
+          </div>
+          <div className="p-3.5">
+            <div className="text-[11px] text-slate-400">Tracked Equities</div>
+            <div className="text-sm font-mono tabular-nums font-semibold text-emerald-400 mt-1">{summary.securitiesAnalysed}</div>
+          </div>
+          <div className="p-3.5">
+            <div className="text-[11px] text-slate-400">Elevated Stress</div>
+            <div className="text-sm font-mono tabular-nums font-semibold text-amber-400 mt-1">{summary.deterioratingCount}</div>
+          </div>
+          <div className="p-3.5">
+            <div className="text-[11px] text-slate-400">Anomalies</div>
+            <div className="text-sm font-mono tabular-nums font-semibold text-red-400 mt-1">{summary.abnormalObservationsCount}</div>
+          </div>
+          <div className="p-3.5">
+            <div className="text-[11px] text-slate-400">20d Volatility</div>
+            <div className="text-sm font-mono tabular-nums font-semibold text-slate-100 mt-1">{summary.marketVolatilityPct}%</div>
+          </div>
+          <div className="p-3.5">
+            <div className="text-[11px] text-slate-400">1–5d Stress Avg</div>
+            <div className="text-sm font-mono tabular-nums font-semibold text-teal-300 mt-1">{summary.shortTermStressAvgPct}%</div>
+          </div>
+          <div className="p-3.5">
+            <div className="text-[11px] text-slate-400">6–20d Stress Avg</div>
+            <div className="text-sm font-mono tabular-nums font-semibold text-sky-300 mt-1">{summary.mediumTermStressAvgPct}%</div>
+          </div>
+        </div>
+      </div>
+
+      {/* Workspace Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2 relative">
           <div className="relative">
             <button
               onClick={() => setAddMenuOpen((v) => !v)}
-              className="flex items-center gap-1 px-2 py-0.5 border border-[#1d2d40] bg-[#080c12] hover:border-teal-500 text-slate-200"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-[#0b111b] hover:border-teal-500 text-slate-200 font-medium"
             >
-              <Plus className="w-2.5 h-2.5 text-teal-400" />
-              Add Panel
+              <Plus className="w-3.5 h-3.5 text-teal-400" />
+              Add Widget
             </button>
             {addMenuOpen && (
-              <div className="absolute left-0 mt-1 w-56 bg-[#080c12] border border-[#253a54] z-30 shadow-xl">
+              <div className="absolute left-0 mt-1.5 w-64 rounded-xl bg-[#0f172a] border border-slate-700 z-30 shadow-2xl overflow-hidden">
                 {availableToAdd.length === 0 ? (
-                  <div className="px-2.5 py-2 text-slate-500">All panels active</div>
+                  <div className="px-3 py-2.5 text-slate-400">All widgets are visible</div>
                 ) : (
                   availableToAdd.map((p) => (
                     <button
@@ -773,7 +875,7 @@ export const MarketOverviewView: React.FC<MarketOverviewViewProps> = ({
                         setActivePanels((prev) => [...prev, p.id]);
                         setAddMenuOpen(false);
                       }}
-                      className="w-full text-left px-2.5 py-1.5 hover:bg-[#111c2b] text-slate-200 border-b border-[#162231]/50"
+                      className="w-full text-left px-3 py-2 hover:bg-slate-800 text-slate-200 border-b border-slate-800/60 last:border-0"
                     >
                       + {p.label}
                     </button>
@@ -783,17 +885,17 @@ export const MarketOverviewView: React.FC<MarketOverviewViewProps> = ({
             )}
           </div>
 
-          <label className="flex items-center gap-1 px-2 py-0.5 border border-[#1d2d40] bg-[#080c12] hover:border-sky-500 text-slate-300 cursor-pointer">
-            <Upload className="w-2.5 h-2.5" />
+          <label className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-[#0b111b] hover:border-slate-500 text-slate-300 cursor-pointer">
+            <Upload className="w-3.5 h-3.5" />
             Import Layout
             <input type="file" accept=".json" onChange={handleImportLayout} className="hidden" />
           </label>
 
           <button
             onClick={handleExportLayout}
-            className="flex items-center gap-1 px-2 py-0.5 border border-[#1d2d40] bg-[#080c12] hover:border-sky-500 text-slate-300"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-[#0b111b] hover:border-slate-500 text-slate-300"
           >
-            <Download className="w-2.5 h-2.5" />
+            <Download className="w-3.5 h-3.5" />
             Export Layout
           </button>
 
@@ -802,20 +904,20 @@ export const MarketOverviewView: React.FC<MarketOverviewViewProps> = ({
               setActivePanels(DEFAULT_ACTIVE_PANELS);
               setWidePanels({});
             }}
-            className="flex items-center gap-1 px-2 py-0.5 border border-[#1d2d40] bg-[#080c12] hover:border-amber-500 text-slate-400 hover:text-slate-200"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-[#0b111b] hover:border-amber-500 text-slate-400 hover:text-slate-200"
           >
-            <RotateCcw className="w-2.5 h-2.5" />
-            Reset Grid
+            <RotateCcw className="w-3.5 h-3.5" />
+            Reset Layout
           </button>
         </div>
 
         <span className="text-slate-500">
-          Drag headers to reorder · Click any ticker or treemap tile to drill down
+          Drag widget headers to rearrange · Click any equity to inspect
         </span>
       </div>
 
       {actionError && (
-        <div className="bg-red-950/70 border border-red-800/60 px-2.5 py-1 flex items-center justify-between text-[11px] font-mono text-red-200">
+        <div className="rounded-lg bg-red-950/60 border border-red-800/60 px-3 py-2 flex items-center justify-between text-xs text-red-200">
           <span>{actionError}</span>
           <button onClick={() => setActionError(null)} className="text-red-300 hover:text-white">
             Dismiss
@@ -823,51 +925,7 @@ export const MarketOverviewView: React.FC<MarketOverviewViewProps> = ({
         </div>
       )}
 
-      {/* Reference-2 :: MARKET SUMMARY Strip */}
-      <div className="bg-[#080c12] border border-[#162231]">
-        <div className="px-2.5 py-0.5 border-b border-[#162231] bg-[#060a0f] text-[10px] font-mono text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
-          <span className="text-amber-500/80">::</span> MARKET LIQUIDITY SUMMARY
-        </div>
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 divide-x divide-y lg:divide-y-0 divide-[#162231] font-mono">
-          <div className="px-3 py-1.5">
-            <div className="text-[9px] text-slate-500 uppercase">Latest Session</div>
-            <div className="text-sm font-semibold text-slate-100">{summary.latestDate ?? 'N/A'}</div>
-          </div>
-          <div className="px-3 py-1.5">
-            <div className="text-[9px] text-slate-500 uppercase">Mkt Liquidity Score</div>
-            <div className={`text-sm font-semibold ${scoreColorClass(summary.marketLiquidityScore)}`}>
-              {summary.marketLiquidityScore} / 100
-            </div>
-          </div>
-          <div className="px-3 py-1.5">
-            <div className="text-[9px] text-slate-500 uppercase">Active Equities</div>
-            <div className="text-sm font-semibold text-emerald-400">{summary.securitiesAnalysed} Tracked</div>
-          </div>
-          <div className="px-3 py-1.5">
-            <div className="text-[9px] text-slate-500 uppercase">Deteriorating (&ge;50)</div>
-            <div className="text-sm font-semibold text-amber-400">{summary.deterioratingCount}</div>
-          </div>
-          <div className="px-3 py-1.5">
-            <div className="text-[9px] text-slate-500 uppercase">Abnormal Obs</div>
-            <div className="text-sm font-semibold text-red-400">{summary.abnormalObservationsCount}</div>
-          </div>
-          <div className="px-3 py-1.5">
-            <div className="text-[9px] text-slate-500 uppercase">Mkt Vol (20d Ann)</div>
-            <div className="text-sm font-semibold text-slate-100">{summary.marketVolatilityPct}%</div>
-          </div>
-          <div className="px-3 py-1.5">
-            <div className="text-[9px] text-slate-500 uppercase">1–5d Stress Prob</div>
-            <div className="text-sm font-semibold text-teal-300">{summary.shortTermStressAvgPct}%</div>
-          </div>
-          <div className="px-3 py-1.5">
-            <div className="text-[9px] text-slate-500 uppercase">6–20d Stress Prob</div>
-            <div className="text-sm font-semibold text-sky-300">{summary.mediumTermStressAvgPct}%</div>
-          </div>
-        </div>
-      </div>
-
-      {/* Reference-2 3-Column Tiled Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-1.5">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         {activePanels.map((id) => renderPanel(id))}
       </div>
     </div>

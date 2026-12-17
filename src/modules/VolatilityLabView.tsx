@@ -19,6 +19,7 @@ export const VolatilityLabView: React.FC<VolatilityLabViewProps> = ({
   const [screenerRows, setScreenerRows] = useState<any[]>([]);
   const [abnObs, setAbnObs] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [surfaceTab, setSurfaceTab] = useState<'surface3d' | 'dist' | 'acf' | 'qq'>('surface3d');
 
   // Manual GARCH & Window Override engine state
@@ -28,12 +29,13 @@ export const VolatilityLabView: React.FC<VolatilityLabViewProps> = ({
   const [customWindow, setCustomWindow] = useState<number>(252);
   const [customGarchRes, setCustomGarchRes] = useState<any>(null);
 
-  useEffect(() => {
+  const loadVol = () => {
     setLoading(true);
+    setError(null);
     Promise.all([
       apiGet(`/api/volatility/${encodeURIComponent(symbol)}`),
       apiGet('/api/overview'),
-      apiPost('/api/mcp/call', { name: 'get_abnormal_observations', arguments: { symbol, limit: 15 } }),
+      apiPost('/api/mcp/call', { name: 'get_abnormal_observations', arguments: { symbol, limit: 15 } }).catch(() => null),
     ])
       .then(([volRes, ovRes, abnRes]) => {
         setData(volRes);
@@ -58,7 +60,12 @@ export const VolatilityLabView: React.FC<VolatilityLabViewProps> = ({
             .catch(() => {});
         }
       })
+      .catch((err) => setError(err?.message ?? `Failed to load GARCH volatility surface for ${symbol}`))
       .finally(() => setLoading(false));
+  };
+
+  useEffect(() => {
+    loadVol();
   }, [symbol]);
 
   const runCustomGarch = () => {
@@ -67,13 +74,28 @@ export const VolatilityLabView: React.FC<VolatilityLabViewProps> = ({
       alpha: customAlpha,
       beta: customBeta,
       windowObs: customWindow,
-    }).then(setCustomGarchRes);
+    })
+      .then(setCustomGarchRes)
+      .catch((err) => setError(err?.message ?? 'Custom GARCH fit failed'));
   };
 
-  if (loading || !data) {
+  if (loading) {
     return (
-      <div className="p-4 text-xs font-mono text-slate-400">
-        Loading Vol Desk & GARCH(1,1) Surface for {symbol}...
+      <div className="p-6 text-sm text-slate-400">
+        Loading Volatility Desk &amp; GARCH(1,1) Surface for {symbol}...
+      </div>
+    );
+  }
+
+  if (error || !data) {
+    return (
+      <div className="p-6">
+        <div className="rounded-xl border border-red-900/50 bg-red-950/20 p-4 text-sm text-red-200 flex items-center justify-between">
+          <span>{error || `Unable to load volatility model for ${symbol}.`}</span>
+          <button onClick={loadVol} className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium">
+            Retry
+          </button>
+        </div>
       </div>
     );
   }

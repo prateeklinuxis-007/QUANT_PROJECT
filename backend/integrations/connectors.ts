@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import {
   fetchLiveBatchQuotes,
   getActiveUniverse,
@@ -5,7 +6,7 @@ import {
 } from '../data/adapters.ts';
 import { getAllLatestIndicators } from '../liquidity/engine.ts';
 import { getLatestPredictionsBySymbol } from '../prediction/mlEngine.ts';
-import type { BrokerHoldingInput } from '../../src/db/workspaceStore.ts';
+import type { BrokerHoldingInput, BrokerProviderId } from '../../src/db/workspaceStore.ts';
 
 const KNOWN_GLOBAL_US_TICKERS = new Set([
   'MSFT',
@@ -30,6 +31,38 @@ const KNOWN_GLOBAL_US_TICKERS = new Set([
   'SPY',
   'QQQ',
 ]);
+
+export interface LivePositionItem {
+  broker: BrokerProviderId;
+  symbol: string;
+  exchange: string;
+  product: string;
+  quantity: number;
+  buyPrice: number;
+  lastPrice: number;
+  pnl: number;
+  currency: string;
+}
+
+export interface LiveMarginSummary {
+  broker: BrokerProviderId;
+  availableCash: number;
+  usedMargin: number;
+  collateral: number;
+  netAvailable: number;
+  currency: string;
+}
+
+export interface LiveBrokerSyncResult {
+  broker: BrokerProviderId;
+  profileName: string;
+  accountId: string;
+  holdings: BrokerHoldingInput[];
+  positions: LivePositionItem[];
+  margin: LiveMarginSummary | null;
+  syncedAtIso: string;
+  rawSummary: string;
+}
 
 function parseCsvLine(line: string, delimiter = ','): string[] {
   const out: string[] = [];
@@ -62,7 +95,7 @@ function cleanNum(raw: string | undefined): number {
   return Number.isFinite(val) ? val : 0;
 }
 
-function resolveBrokerSymbolMeta(
+export function resolveBrokerSymbolMeta(
   rawSymbol: string,
   explicitExchange?: string,
   explicitName?: string
@@ -120,7 +153,7 @@ function resolveBrokerSymbolMeta(
 
 export function parseBrokerHoldingsCsv(
   csvText: string,
-  broker: 'zerodha' | 'groww' | 'upstox' | 'ms_forms' | 'manual'
+  broker: 'zerodha' | 'groww' | 'upstox' | 'dhan' | 'ms_forms' | 'manual'
 ): { items: BrokerHoldingInput[]; warnings: string[] } {
   const lines = csvText
     .split(/\r?\n/)
@@ -219,13 +252,9 @@ export async function enrichHoldingsWithLiveMetrics(
 
   const uniqueQuoteTargets = Array.from(
     new Set(holdings.map((h) => h.yahooSymbol || h.symbol))
-  ).slice(0, 20);
+  ).slice(0, 30);
 
-  // Fetch live quotes directly by yahooSymbol/symbol
-  const batchQuotes = await fetchLiveBatchQuotes(
-    holdings.map((h) => h.symbol)
-  );
-  // Also fill any missing symbols using yahooSymbol
+  const batchQuotes = await fetchLiveBatchQuotes(holdings.map((h) => h.symbol));
   const missingYahoo = uniqueQuoteTargets.filter((y) => {
     const clean = y.replace(/\.(NS|BO)$/i, '');
     return !batchQuotes[clean] && !batchQuotes[y];
@@ -270,7 +299,6 @@ export async function enrichHoldingsWithLiveMetrics(
     };
   });
 
-  // Aggregate summary strictly separated by currency (INR vs USD) so currencies never mix
   const byCurrency: Record<
     string,
     { currency: string; positions: number; totalInvested: number; totalValue: number; totalPnl: number; totalPnlPct: number }
@@ -316,138 +344,468 @@ export async function enrichHoldingsWithLiveMetrics(
   };
 }
 
-export function getServerConnectorStatuses() {
-  return [
-    {
-      id: 'zerodha_kite',
-      name: 'Zerodha Kite Connect API',
-      mode: process.env.ZERODHA_API_KEY && process.env.ZERODHA_ACCESS_TOKEN ? 'Server API Ready' : 'CSV Sync Active (Server Env Optional)',
-      configured: Boolean(process.env.ZERODHA_API_KEY && process.env.ZERODHA_ACCESS_TOKEN),
-      requiredEnvVars: ['ZERODHA_API_KEY', 'ZERODHA_ACCESS_TOKEN'],
-      description: 'Live holdings sync via api.kite.trade when server secrets are configured, or instant Kite Console CSV import.',
-    },
-    {
-      id: 'upstox_v2',
-      name: 'Upstox Developer API v2',
-      mode: process.env.UPSTOX_ACCESS_TOKEN ? 'Server API Ready' : 'CSV Sync Active (Server Env Optional)',
-      configured: Boolean(process.env.UPSTOX_ACCESS_TOKEN),
-      requiredEnvVars: ['UPSTOX_ACCESS_TOKEN'],
-      description: 'Long-term holdings sync via api.upstox.com/v2 when UPSTOX_ACCESS_TOKEN is set on server, or Upstox CSV import.',
-    },
-    {
-      id: 'groww_portfolio',
-      name: 'Groww Portfolio & Orders CSV',
-      mode: 'Direct CSV / Manual Ready',
-      configured: true,
-      requiredEnvVars: [],
-      description: 'Upload or paste Groww Holdings / Order statement CSV to value positions live with SLIT stress risk.',
-    },
-    {
-      id: 'microsoft_stocks_forms',
-      name: 'Microsoft Stocks & Forms / Excel',
-      mode: 'Direct Ready',
-      configured: true,
-      requiredEnvVars: ['MICROSOFT_WEBHOOK_SECRET'],
-      description: 'One-click MSFT / Global Tech market sync + Microsoft Forms / Excel CSV portfolio & watchlist ingestion.',
-    },
-    {
-      id: 'google_workspace',
-      name: 'Google Docs · Drive · Tasks · Gmail',
-      mode: 'OAuth 2.0 Connected',
-      configured: true,
-      requiredEnvVars: [],
-      description: 'Authenticated 1P Google Workspace integration with 21 scopes enabled for notes, tasks, and alert emails.',
-    },
-    {
-      id: 'alpha_vantage',
-      name: 'Alpha Vantage Fundamental Backup',
-      mode: process.env.ALPHA_VANTAGE_API_KEY ? 'Server API Ready' : 'Optional Server Secret',
-      configured: Boolean(process.env.ALPHA_VANTAGE_API_KEY),
-      requiredEnvVars: ['ALPHA_VANTAGE_API_KEY'],
-      description: 'Secondary global equity market feed alongside primary Yahoo Global/NSE live quotes.',
-    },
-  ];
+// ---------- Real Per-User Live Broker API Implementations (Zero Fake Data) ----------
+async function fetchBrokerJson(url: string, init: RequestInit): Promise<any> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12000);
+  try {
+    const res = await fetch(url, { ...init, signal: controller.signal });
+    const text = await res.text();
+    let json: any = null;
+    try {
+      json = text ? JSON.parse(text) : {};
+    } catch {
+      json = { raw: text };
+    }
+    if (!res.ok) {
+      const msg =
+        json?.message ||
+        json?.error_description ||
+        json?.error?.message ||
+        (typeof json?.error === 'string' ? json.error : null) ||
+        json?.errors?.[0]?.message ||
+        `HTTP ${res.status}`;
+      throw new Error(msg);
+    }
+    return json;
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
-export async function syncFromConfiguredBrokerEnv(
-  broker: 'zerodha' | 'upstox'
-): Promise<BrokerHoldingInput[]> {
-  if (broker === 'zerodha') {
-    const apiKey = process.env.ZERODHA_API_KEY;
-    const accessToken = process.env.ZERODHA_ACCESS_TOKEN;
-    if (!apiKey || !accessToken) {
-      throw new Error(
-        'ZERODHA_API_KEY and ZERODHA_ACCESS_TOKEN are not configured in server Secrets. Export your Kite Console Holdings CSV and import it directly above.'
-      );
-    }
-    const res = await fetch('https://api.kite.trade/portfolio/holdings', {
-      headers: {
-        'X-Kite-Version': '3',
-        Authorization: `token ${apiKey}:${accessToken}`,
-      },
-    });
-    if (!res.ok) {
-      throw new Error(`Zerodha Kite API HTTP ${res.status}`);
-    }
-    const json: any = await res.json();
-    const rows: any[] = json?.data ?? [];
-    return rows
-      .filter((r) => Number(r.quantity) > 0)
-      .map((r) => {
-        const resolved = resolveBrokerSymbolMeta(String(r.tradingsymbol), String(r.exchange || 'NSE'));
-        return {
-          broker: 'zerodha' as const,
-          symbol: resolved.symbol,
-          yahooSymbol: resolved.yahooSymbol,
-          companyName: resolved.companyName,
-          exchange: resolved.exchange,
-          currency: resolved.currency,
-          quantity: Number(r.quantity),
-          avgCost: Number(r.average_price ?? 0),
-          assetClass: 'EQUITY',
-          notes: `Synced live from Zerodha Kite (${r.exchange ?? 'NSE'})`,
-        };
-      });
-  }
+export async function exchangeZerodhaRequestToken(params: {
+  apiKey: string;
+  apiSecret: string;
+  requestToken: string;
+}): Promise<{ accessToken: string; userName: string; userId: string }> {
+  const checksum = crypto
+    .createHash('sha256')
+    .update(`${params.apiKey.trim()}${params.requestToken.trim()}${params.apiSecret.trim()}`)
+    .digest('hex');
 
-  const upstoxToken = process.env.UPSTOX_ACCESS_TOKEN;
-  if (!upstoxToken) {
-    throw new Error(
-      'UPSTOX_ACCESS_TOKEN is not configured in server Secrets. Export your Upstox Holdings CSV and import it directly above.'
-    );
-  }
-  const res = await fetch('https://api.upstox.com/v2/portfolio/long-term-holdings', {
-    headers: {
-      Authorization: `Bearer ${upstoxToken}`,
-      Accept: 'application/json',
-    },
+  const body = new URLSearchParams({
+    api_key: params.apiKey.trim(),
+    request_token: params.requestToken.trim(),
+    checksum,
   });
-  if (!res.ok) {
-    throw new Error(`Upstox API HTTP ${res.status}`);
+
+  const json = await fetchBrokerJson('https://api.kite.trade/session/token', {
+    method: 'POST',
+    headers: {
+      'X-Kite-Version': '3',
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+    body: body.toString(),
+  });
+
+  const accessToken = json?.data?.access_token;
+  if (!accessToken) {
+    throw new Error('Zerodha Kite did not return an access_token.');
   }
-  const json: any = await res.json();
-  const rows: any[] = json?.data ?? [];
-  return rows
-    .filter((r) => Number(r.quantity) > 0)
+  return {
+    accessToken,
+    userName: json?.data?.user_name || json?.data?.user_shortname || 'Kite User',
+    userId: json?.data?.user_id || '',
+  };
+}
+
+export async function syncLiveZerodhaWithCreds(secrets: Record<string, string>): Promise<LiveBrokerSyncResult> {
+  const apiKey = secrets.apiKey?.trim();
+  const accessToken = secrets.accessToken?.trim();
+  if (!apiKey || !accessToken) {
+    throw new Error('Zerodha API Key and Access Token are required.');
+  }
+  const headers = {
+    'X-Kite-Version': '3',
+    Authorization: `token ${apiKey}:${accessToken}`,
+  };
+
+  const [profileJson, holdingsJson, positionsJson, marginsJson] = await Promise.all([
+    fetchBrokerJson('https://api.kite.trade/user/profile', { headers }),
+    fetchBrokerJson('https://api.kite.trade/portfolio/holdings', { headers }),
+    fetchBrokerJson('https://api.kite.trade/portfolio/positions', { headers }),
+    fetchBrokerJson('https://api.kite.trade/user/margins', { headers }).catch(() => null),
+  ]);
+
+  const holdingRows: any[] = holdingsJson?.data ?? [];
+  const holdings: BrokerHoldingInput[] = holdingRows
+    .filter((r) => Number(r.quantity) + Number(r.t1_quantity ?? 0) > 0)
     .map((r) => {
+      const totalQty = Number(r.quantity) + Number(r.t1_quantity ?? 0);
+      const resolved = resolveBrokerSymbolMeta(String(r.tradingsymbol), String(r.exchange || 'NSE'));
+      return {
+        broker: 'zerodha',
+        symbol: resolved.symbol,
+        yahooSymbol: resolved.yahooSymbol,
+        companyName: resolved.companyName,
+        exchange: resolved.exchange,
+        currency: resolved.currency,
+        quantity: totalQty,
+        avgCost: Number(r.average_price ?? 0),
+        assetClass: 'EQUITY',
+        notes: `Live Zerodha Kite (${r.exchange ?? 'NSE'})`,
+      };
+    });
+
+  const netPositions: any[] = positionsJson?.data?.net ?? [];
+  const positions: LivePositionItem[] = netPositions
+    .filter((p) => Number(p.quantity) !== 0 || Number(p.pnl ?? 0) !== 0)
+    .map((p) => ({
+      broker: 'zerodha',
+      symbol: String(p.tradingsymbol || ''),
+      exchange: String(p.exchange || 'NSE'),
+      product: String(p.product || 'CNC'),
+      quantity: Number(p.quantity ?? 0),
+      buyPrice: Number(p.average_price ?? 0),
+      lastPrice: Number(p.last_price ?? 0),
+      pnl: Number(p.pnl ?? 0),
+      currency: 'INR',
+    }));
+
+  const eqMargin = marginsJson?.data?.equity;
+  const margin: LiveMarginSummary | null = eqMargin
+    ? {
+        broker: 'zerodha',
+        availableCash: Number(eqMargin.available?.cash ?? 0),
+        usedMargin: Number(eqMargin.utilised?.debits ?? 0),
+        collateral: Number(eqMargin.available?.collateral ?? 0),
+        netAvailable: Number(eqMargin.net ?? 0),
+        currency: 'INR',
+      }
+    : null;
+
+  return {
+    broker: 'zerodha',
+    profileName: profileJson?.data?.user_name || 'Zerodha Kite',
+    accountId: profileJson?.data?.user_id || '',
+    holdings,
+    positions,
+    margin,
+    syncedAtIso: new Date().toISOString(),
+    rawSummary: `Zerodha Kite live sync: ${holdings.length} holdings, ${positions.length} intraday/F&O positions.`,
+  };
+}
+
+export async function syncLiveUpstoxWithCreds(secrets: Record<string, string>): Promise<LiveBrokerSyncResult> {
+  const accessToken = secrets.accessToken?.trim();
+  if (!accessToken) {
+    throw new Error('Upstox v2 Access Token is required.');
+  }
+  const headers = {
+    Authorization: `Bearer ${accessToken}`,
+    Accept: 'application/json',
+  };
+
+  const [profileJson, holdingsJson, positionsJson, fundsJson] = await Promise.all([
+    fetchBrokerJson('https://api.upstox.com/v2/user/profile', { headers }),
+    fetchBrokerJson('https://api.upstox.com/v2/portfolio/long-term-holdings', { headers }),
+    fetchBrokerJson('https://api.upstox.com/v2/portfolio/short-term-positions', { headers }).catch(() => ({ data: [] })),
+    fetchBrokerJson('https://api.upstox.com/v2/user/get-funds-and-margin', { headers }).catch(() => null),
+  ]);
+
+  const holdingRows: any[] = holdingsJson?.data ?? [];
+  const holdings: BrokerHoldingInput[] = holdingRows
+    .filter((r) => Number(r.quantity ?? 0) + Number(r.t1_quantity ?? 0) > 0)
+    .map((r) => {
+      const qty = Number(r.quantity ?? 0) + Number(r.t1_quantity ?? 0);
       const resolved = resolveBrokerSymbolMeta(
         String(r.tradingsymbol || r.trading_symbol),
         String(r.exchange || 'NSE'),
         r.company_name
       );
       return {
-        broker: 'upstox' as const,
+        broker: 'upstox',
         symbol: resolved.symbol,
         yahooSymbol: resolved.yahooSymbol,
         companyName: resolved.companyName,
         exchange: resolved.exchange,
         currency: resolved.currency,
-        quantity: Number(r.quantity),
+        quantity: qty,
         avgCost: Number(r.average_price ?? 0),
         assetClass: 'EQUITY',
-        notes: `Synced live from Upstox (${r.exchange ?? 'NSE'})`,
+        notes: `Live Upstox v2 (${r.exchange ?? 'NSE'})`,
       };
     });
+
+  const posRows: any[] = positionsJson?.data ?? [];
+  const positions: LivePositionItem[] = posRows.map((p) => ({
+    broker: 'upstox',
+    symbol: String(p.tradingsymbol || p.trading_symbol || ''),
+    exchange: String(p.exchange || 'NSE'),
+    product: String(p.product || 'I'),
+    quantity: Number(p.quantity ?? 0),
+    buyPrice: Number(p.average_price ?? p.buy_price ?? 0),
+    lastPrice: Number(p.last_price ?? 0),
+    pnl: Number(p.pnl ?? p.unrealised ?? 0),
+    currency: 'INR',
+  }));
+
+  const eq = fundsJson?.data?.equity;
+  const margin: LiveMarginSummary | null = eq
+    ? {
+        broker: 'upstox',
+        availableCash: Number(eq.available_margin ?? 0),
+        usedMargin: Number(eq.used_margin ?? 0),
+        collateral: Number(eq.adhoc_margin ?? 0),
+        netAvailable: Number(eq.available_margin ?? 0),
+        currency: 'INR',
+      }
+    : null;
+
+  return {
+    broker: 'upstox',
+    profileName: profileJson?.data?.user_name || 'Upstox Investor',
+    accountId: profileJson?.data?.user_id || '',
+    holdings,
+    positions,
+    margin,
+    syncedAtIso: new Date().toISOString(),
+    rawSummary: `Upstox v2 live sync: ${holdings.length} holdings, ${positions.length} open positions.`,
+  };
+}
+
+export async function syncLiveDhanWithCreds(secrets: Record<string, string>): Promise<LiveBrokerSyncResult> {
+  const accessToken = secrets.accessToken?.trim();
+  const clientId = secrets.clientId?.trim();
+  if (!accessToken) {
+    throw new Error('Dhan HQ Access Token is required.');
+  }
+  const headers: Record<string, string> = {
+    'access-token': accessToken,
+    Accept: 'application/json',
+  };
+  if (clientId) headers['client-id'] = clientId;
+
+  const [holdingsJson, positionsJson, fundJson] = await Promise.all([
+    fetchBrokerJson('https://api.dhan.co/v2/holdings', { headers }),
+    fetchBrokerJson('https://api.dhan.co/v2/positions', { headers }).catch(() => []),
+    fetchBrokerJson('https://api.dhan.co/v2/fundlimit', { headers }).catch(() => null),
+  ]);
+
+  const holdingRows: any[] = Array.isArray(holdingsJson) ? holdingsJson : holdingsJson?.data ?? [];
+  const holdings: BrokerHoldingInput[] = holdingRows
+    .filter((r) => Number(r.totalQty ?? r.dpQty ?? 0) > 0)
+    .map((r) => {
+      const resolved = resolveBrokerSymbolMeta(String(r.tradingSymbol || r.securityId), String(r.exchange || 'NSE'));
+      return {
+        broker: 'dhan',
+        symbol: resolved.symbol,
+        yahooSymbol: resolved.yahooSymbol,
+        companyName: resolved.companyName,
+        exchange: resolved.exchange,
+        currency: resolved.currency,
+        quantity: Number(r.totalQty ?? r.dpQty ?? 0),
+        avgCost: Number(r.avgCostPrice ?? 0),
+        assetClass: 'EQUITY',
+        notes: `Live Dhan HQ (${r.exchange ?? 'NSE'})`,
+      };
+    });
+
+  const posRows: any[] = Array.isArray(positionsJson) ? positionsJson : positionsJson?.data ?? [];
+  const positions: LivePositionItem[] = posRows.map((p) => ({
+    broker: 'dhan',
+    symbol: String(p.tradingSymbol || ''),
+    exchange: String(p.exchangeSegment || 'NSE_EQ'),
+    product: String(p.productType || 'CNC'),
+    quantity: Number(p.netQty ?? 0),
+    buyPrice: Number(p.buyAvg ?? 0),
+    lastPrice: Number(p.costPrice ?? 0),
+    pnl: Number(p.realizedProfit ?? 0) + Number(p.unrealizedProfit ?? 0),
+    currency: 'INR',
+  }));
+
+  const margin: LiveMarginSummary | null = fundJson
+    ? {
+        broker: 'dhan',
+        availableCash: Number(fundJson.availabelBalance ?? fundJson.availableBalance ?? 0),
+        usedMargin: Number(fundJson.utilizedAmount ?? 0),
+        collateral: Number(fundJson.collateralAmount ?? 0),
+        netAvailable: Number(fundJson.availabelBalance ?? fundJson.availableBalance ?? 0),
+        currency: 'INR',
+      }
+    : null;
+
+  return {
+    broker: 'dhan',
+    profileName: clientId ? `Dhan (${clientId})` : 'Dhan HQ Account',
+    accountId: clientId || '',
+    holdings,
+    positions,
+    margin,
+    syncedAtIso: new Date().toISOString(),
+    rawSummary: `Dhan HQ live sync: ${holdings.length} holdings, ${positions.length} positions.`,
+  };
+}
+
+export async function syncLiveGrowwWithCreds(secrets: Record<string, string>): Promise<LiveBrokerSyncResult> {
+  const accessToken = secrets.accessToken?.trim();
+  if (!accessToken) {
+    throw new Error('Groww Trade API Access Token is required.');
+  }
+  const headers = {
+    Authorization: `Bearer ${accessToken}`,
+    Accept: 'application/json',
+    'X-API-VERSION': '1.0',
+  };
+
+  const [holdingsJson, positionsJson, marginJson] = await Promise.all([
+    fetchBrokerJson('https://api.groww.in/v1/holdings/user', { headers }),
+    fetchBrokerJson('https://api.groww.in/v1/positions/user', { headers }).catch(() => ({ payload: { positions: [] } })),
+    fetchBrokerJson('https://api.groww.in/v1/margins/detail/user', { headers }).catch(() => null),
+  ]);
+
+  const holdingRows: any[] = holdingsJson?.payload?.holdings ?? holdingsJson?.holdings ?? [];
+  const holdings: BrokerHoldingInput[] = holdingRows
+    .filter((r) => Number(r.quantity ?? r.demat_free_quantity ?? 0) > 0)
+    .map((r) => {
+      const resolved = resolveBrokerSymbolMeta(String(r.trading_symbol || r.isin), 'NSE');
+      return {
+        broker: 'groww',
+        symbol: resolved.symbol,
+        yahooSymbol: resolved.yahooSymbol,
+        companyName: resolved.companyName,
+        exchange: resolved.exchange,
+        currency: resolved.currency,
+        quantity: Number(r.quantity ?? r.demat_free_quantity ?? 0),
+        avgCost: Number(r.average_price ?? 0),
+        assetClass: 'EQUITY',
+        notes: 'Live Groww Trade API',
+      };
+    });
+
+  const posRows: any[] = positionsJson?.payload?.positions ?? positionsJson?.positions ?? [];
+  const positions: LivePositionItem[] = posRows.map((p) => ({
+    broker: 'groww',
+    symbol: String(p.trading_symbol || ''),
+    exchange: String(p.exchange || 'NSE'),
+    product: String(p.product || 'CNC'),
+    quantity: Number(p.quantity ?? 0),
+    buyPrice: Number(p.credit_price ?? p.net_price ?? 0),
+    lastPrice: Number(p.net_price ?? 0),
+    pnl: Number(p.realised_pnl ?? 0),
+    currency: 'INR',
+  }));
+
+  const m = marginJson?.payload ?? marginJson;
+  const margin: LiveMarginSummary | null = m
+    ? {
+        broker: 'groww',
+        availableCash: Number(m.clear_cash ?? m.available_margin ?? 0),
+        usedMargin: Number(m.margin_used ?? 0),
+        collateral: Number(m.collateral_available ?? 0),
+        netAvailable: Number(m.net_margin_available ?? m.clear_cash ?? 0),
+        currency: 'INR',
+      }
+    : null;
+
+  return {
+    broker: 'groww',
+    profileName: 'Groww Trading Account',
+    accountId: '',
+    holdings,
+    positions,
+    margin,
+    syncedAtIso: new Date().toISOString(),
+    rawSummary: `Groww API live sync: ${holdings.length} holdings, ${positions.length} positions.`,
+  };
+}
+
+export async function testLiveMarketApiKey(
+  provider: 'alphavantage' | 'finnhub',
+  secrets: Record<string, string>,
+  testSymbol = 'RELIANCE.NS'
+): Promise<{ provider: string; symbol: string; price: number | null; note: string }> {
+  const apiKey = secrets.apiKey?.trim();
+  if (!apiKey) throw new Error(`${provider} API Key is required.`);
+
+  if (provider === 'finnhub') {
+    const cleanSym = testSymbol.replace('.NS', '');
+    const json = await fetchBrokerJson(
+      `https://finnhub.io/api/v1/quote?symbol=${encodeURIComponent(cleanSym)}&token=${encodeURIComponent(apiKey)}`,
+      { method: 'GET' }
+    );
+    if (json?.error) throw new Error(String(json.error));
+    return {
+      provider: 'finnhub',
+      symbol: cleanSym,
+      price: typeof json?.c === 'number' && json.c > 0 ? json.c : null,
+      note: `Finnhub live quote verified (${cleanSym}: ${json?.c ?? 'N/A'})`,
+    };
+  }
+
+  const json = await fetchBrokerJson(
+    `https://www.alphavantage.co/query?function=GLOBAL_QUOTE&symbol=${encodeURIComponent(testSymbol)}&apikey=${encodeURIComponent(apiKey)}`,
+    { method: 'GET' }
+  );
+  if (json?.['Error Message'] || json?.Information || json?.Note) {
+    throw new Error(String(json['Error Message'] || json.Information || json.Note));
+  }
+  const q = json?.['Global Quote'];
+  const price = q?.['05. price'] ? Number(q['05. price']) : null;
+  return {
+    provider: 'alphavantage',
+    symbol: testSymbol,
+    price: Number.isFinite(price) ? price : null,
+    note: `Alpha Vantage live feed verified (${testSymbol}: ${price ?? 'OK'})`,
+  };
+}
+
+export function getServerConnectorStatuses(userSavedCreds: Array<{ broker: string; status: string; maskedPreview: string; lastSyncAt: Date | string | null; lastError: string | null; accountLabel: string }> = []) {
+  const byBroker = new Map(userSavedCreds.map((c) => [c.broker, c]));
+  const statusFor = (broker: string, label: string, description: string, authType: string) => {
+    const saved = byBroker.get(broker);
+    return {
+      id: broker,
+      name: label,
+      authType,
+      configured: Boolean(saved),
+      status: saved?.status ?? 'not_connected',
+      maskedPreview: saved?.maskedPreview ?? null,
+      accountLabel: saved?.accountLabel ?? null,
+      lastSyncAt: saved?.lastSyncAt ?? null,
+      lastError: saved?.lastError ?? null,
+      description,
+    };
+  };
+
+  return [
+    statusFor(
+      'zerodha',
+      'Zerodha Kite Connect v3',
+      'Live holdings, F&O/intraday positions, and equity margins via api.kite.trade using your Kite API Key & Access Token (or Request Token exchange).',
+      'API Key + Access Token / Request Token'
+    ),
+    statusFor(
+      'upstox',
+      'Upstox Developer API v2',
+      'Live long-term holdings, short-term positions, and funds via api.upstox.com/v2 using your OAuth Access Token.',
+      'Bearer Access Token'
+    ),
+    statusFor(
+      'dhan',
+      'Dhan HQ Trading API v2',
+      'Live DP holdings, active positions, and fund limits via api.dhan.co/v2 using your Dhan Client ID & Access Token.',
+      'Client ID + Access Token'
+    ),
+    statusFor(
+      'groww',
+      'Groww Trade API & CSV',
+      'Live holdings, positions, and margin detail via api.groww.in/v1 with your Groww Trade Token, or direct Groww Holdings CSV upload.',
+      'Trade Access Token / CSV'
+    ),
+    statusFor(
+      'finnhub',
+      'Finnhub Real-Time Quotes API',
+      'Secondary real-time global equity quotes and market status using your Finnhub API key.',
+      'API Key'
+    ),
+    statusFor(
+      'alphavantage',
+      'Alpha Vantage Market Data API',
+      'Live global quotes and fundamental endpoints authenticated with your personal Alpha Vantage key.',
+      'API Key'
+    ),
+  ];
 }
 
 export async function dispatchWebhookNotification(params: {
@@ -490,7 +848,7 @@ export async function dispatchWebhookNotification(params: {
     };
   } else {
     payload = {
-      source: 'SLIT-Quantitative-Terminal',
+      source: 'Syantex-Markets-Platform',
       timestamp: new Date().toISOString(),
       title: params.title,
       summary: params.summary,
@@ -505,7 +863,7 @@ export async function dispatchWebhookNotification(params: {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'User-Agent': 'SLIT-Workstation-Webhook/1.0',
+        'User-Agent': 'Syantex-Webhook/1.0',
       },
       body: JSON.stringify(payload),
       signal: controller.signal,

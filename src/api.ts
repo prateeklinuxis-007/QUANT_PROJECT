@@ -1,5 +1,7 @@
+import { authFetch } from './lib/firebase';
+
 export async function apiGet<T = any>(url: string): Promise<T> {
-  const res = await fetch(url);
+  const res = await authFetch(url);
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
     throw new Error(body.error || `Request failed (${res.status})`);
@@ -8,7 +10,7 @@ export async function apiGet<T = any>(url: string): Promise<T> {
 }
 
 export async function apiPost<T = any>(url: string, payload?: any): Promise<T> {
-  const res = await fetch(url, {
+  const res = await authFetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: payload !== undefined ? JSON.stringify(payload) : undefined,
@@ -21,7 +23,7 @@ export async function apiPost<T = any>(url: string, payload?: any): Promise<T> {
 }
 
 export async function apiPut<T = any>(url: string, payload: any): Promise<T> {
-  const res = await fetch(url, {
+  const res = await authFetch(url, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -34,7 +36,7 @@ export async function apiPut<T = any>(url: string, payload: any): Promise<T> {
 }
 
 export async function apiDelete<T = any>(url: string): Promise<T> {
-  const res = await fetch(url, { method: 'DELETE' });
+  const res = await authFetch(url, { method: 'DELETE' });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
     throw new Error(body.error || `Request failed (${res.status})`);
@@ -107,4 +109,3 @@ export function downloadCsv(filename: string, rows: Record<string, any>[]): void
   a.click();
   URL.revokeObjectURL(url);
 }
-

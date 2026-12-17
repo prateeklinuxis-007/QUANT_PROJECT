@@ -44,9 +44,14 @@ import { db, initDatabase } from './backend/database/db.ts';
 import {
   dispatchWebhookNotification,
   enrichHoldingsWithLiveMetrics,
+  exchangeZerodhaRequestToken,
   getServerConnectorStatuses,
   parseBrokerHoldingsCsv,
-  syncFromConfiguredBrokerEnv,
+  syncLiveDhanWithCreds,
+  syncLiveGrowwWithCreds,
+  syncLiveUpstoxWithCreds,
+  syncLiveZerodhaWithCreds,
+  testLiveMarketApiKey,
 } from './backend/integrations/connectors.ts';
 import {
   computeLiquidityIndicatorsForSymbol,
@@ -81,22 +86,43 @@ import {
 } from './backend/volatility/garch.ts';
 import {
   addBookmarkForFirebaseUid,
+  authenticatePasswordUser,
   createIntegrationForFirebaseUid,
   createNoteForFirebaseUid,
   deleteBookmarkForFirebaseUid,
+  deleteBrokerCredential,
   deleteHoldingForFirebaseUid,
   deleteIntegrationForFirebaseUid,
   deleteNoteForFirebaseUid,
+  getAdminOverview,
   getBookmarksForFirebaseUid,
+  getDecryptedBrokerCredential,
   getHoldingsForFirebaseUid,
   getIntegrationsForFirebaseUid,
   getNotesForFirebaseUid,
   getOrCreateUser,
+  getUserBrokerCredentialsMasked,
+  getUserByUid,
   markIntegrationTriggered,
+  registerPasswordUser,
+  saveBrokerCredential,
+  serializePublicUser,
+  updateBrokerSyncStatus,
   updateNoteForFirebaseUid,
+  updateUserActiveByAdmin,
+  updateUserPassword,
+  updateUserProfile,
   upsertHoldingsForFirebaseUid,
+  type BrokerProviderId,
 } from './src/db/workspaceStore.ts';
-import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+import {
+  clearSessionCookie,
+  hasPersistentEncryptionSecret,
+  resolveRoleForEmail,
+  setSessionCookie,
+  signSessionToken,
+} from './src/lib/security.ts';
+import { requireAdmin, requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 
 initDatabase();
 seedSecuritiesMetadata();
@@ -163,6 +189,156 @@ app.get('/api/status', (_req, res) => {
   });
 });
 
+// ---------- Authentication, Account Settings & Admin RBAC ----------
+app.post('/api/auth/register', async (req, res) => {
+  try {
+    const { email, password, fullName, age, country, preferredMarket, preferredCurrency } = req.body ?? {};
+    if (typeof email !== 'string' || !email.includes('@') || !email.includes('.')) {
+      return res.status(400).json({ error: 'Please enter a valid email address.' });
+    }
+    if (typeof password !== 'string' || password.length < 8) {
+      return res.status(400).json({ error: 'Password must be at least 8 characters long.' });
+    }
+    if (typeof fullName !== 'string' || fullName.trim().length < 2) {
+      return res.status(400).json({ error: 'Please provide your full name.' });
+    }
+    const parsedAge = age !== undefined && age !== null && age !== '' ? Number(age) : null;
+    if (parsedAge !== null && (!Number.isInteger(parsedAge) || parsedAge < 13 || parsedAge > 120)) {
+      return res.status(400).json({ error: 'Please enter a valid age between 13 and 120.' });
+    }
+
+    const userRow = await registerPasswordUser({
+      email,
+      password,
+      fullName,
+      age: parsedAge,
+      country: typeof country === 'string' ? country : null,
+      preferredMarket: typeof preferredMarket === 'string' ? preferredMarket : 'ALL',
+      preferredCurrency: typeof preferredCurrency === 'string' ? preferredCurrency : 'INR',
+    });
+
+    const token = signSessionToken({
+      uid: userRow.uid,
+      email: userRow.email,
+      role: resolveRoleForEmail(userRow.email),
+    });
+    setSessionCookie(req, res, token);
+    res.status(201).json({ token, user: serializePublicUser(userRow) });
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message ?? 'Registration failed.' });
+  }
+});
+
+app.post('/api/auth/login', async (req, res) => {
+  try {
+    const { email, password } = req.body ?? {};
+    if (typeof email !== 'string' || typeof password !== 'string' || !email.trim() || !password) {
+      return res.status(400).json({ error: 'Email and password are required.' });
+    }
+    const userRow = await authenticatePasswordUser(email, password);
+    const token = signSessionToken({
+      uid: userRow.uid,
+      email: userRow.email,
+      role: resolveRoleForEmail(userRow.email),
+    });
+    setSessionCookie(req, res, token);
+    res.json({ token, user: serializePublicUser(userRow) });
+  } catch (err: any) {
+    res.status(401).json({ error: err?.message ?? 'Invalid credentials.' });
+  }
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  clearSessionCookie(req, res);
+  res.json({ ok: true });
+});
+
+app.get('/api/auth/me', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const userRow = await getUserByUid(req.user!.uid);
+    if (!userRow) return res.status(404).json({ error: 'Account not found.' });
+    res.json({ user: serializePublicUser(userRow) });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message ?? 'Failed to fetch account.' });
+  }
+});
+
+app.put('/api/account/profile', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const { fullName, age, country, bio, preferredMarket, preferredCurrency } = req.body ?? {};
+    const parsedAge = age !== undefined && age !== null && age !== '' ? Number(age) : null;
+    if (parsedAge !== null && (!Number.isInteger(parsedAge) || parsedAge < 13 || parsedAge > 120)) {
+      return res.status(400).json({ error: 'Age must be an integer between 13 and 120.' });
+    }
+    if (typeof fullName === 'string' && fullName.trim().length < 2) {
+      return res.status(400).json({ error: 'Full name must be at least 2 characters.' });
+    }
+    const updated = await updateUserProfile(req.user!.uid, {
+      fullName: typeof fullName === 'string' ? fullName : undefined,
+      age: age === undefined ? undefined : parsedAge,
+      country: typeof country === 'string' ? country : country === null ? null : undefined,
+      bio: typeof bio === 'string' ? bio : bio === null ? null : undefined,
+      preferredMarket: typeof preferredMarket === 'string' ? preferredMarket : undefined,
+      preferredCurrency: typeof preferredCurrency === 'string' ? preferredCurrency : undefined,
+    });
+    res.json({ user: serializePublicUser(updated) });
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message ?? 'Failed to update profile.' });
+  }
+});
+
+app.post('/api/account/password', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const { currentPassword, newPassword } = req.body ?? {};
+    if (typeof newPassword !== 'string' || newPassword.length < 8) {
+      return res.status(400).json({ error: 'New password must be at least 8 characters.' });
+    }
+    const updated = await updateUserPassword(
+      req.user!.uid,
+      typeof currentPassword === 'string' ? currentPassword : undefined,
+      newPassword
+    );
+    res.json({ ok: true, user: serializePublicUser(updated) });
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message ?? 'Password update failed.' });
+  }
+});
+
+app.get('/api/admin/overview', requireAuth, requireAdmin, async (_req: AuthRequest, res) => {
+  try {
+    const directory = await getAdminOverview();
+    const obsCount = (db.prepare(`SELECT COUNT(*) as c FROM observations`).get() as { c: number }).c;
+    const latestDateRow = db
+      .prepare(`SELECT MAX(date) as d FROM observations WHERE symbol != '^NSEI'`)
+      .get() as { d: string | null };
+    res.json({
+      ...directory,
+      system: {
+        obsCount,
+        latestMarketDate: latestDateRow?.d ?? null,
+        universeCount: getActiveUniverse().filter((s) => !s.isBenchmark).length,
+        persistentEncryptionConfigured: hasPersistentEncryptionSecret(),
+        uptimeSec: Math.round(process.uptime()),
+      },
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message ?? 'Failed to load admin overview.' });
+  }
+});
+
+app.patch('/api/admin/users/:id', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Invalid user ID.' });
+    const isActive = Boolean(req.body?.isActive);
+    const updated = await updateUserActiveByAdmin(id, isActive);
+    if (!updated) return res.status(404).json({ error: 'User not found.' });
+    res.json({ user: updated });
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message ?? 'Failed to update user status.' });
+  }
+});
+
 // ---------- Dynamic Universe Discovery & Management (Global + India) ----------
 app.get('/api/universe/search', async (req, res) => {
   try {
@@ -176,7 +352,7 @@ app.get('/api/universe/search', async (req, res) => {
   }
 });
 
-app.post('/api/universe/add', async (req, res) => {
+app.post('/api/universe/add', requireAuth, async (req: AuthRequest, res) => {
   try {
     const { symbol, yahooSymbol, companyName, sector, exchange, currency, range } = req.body ?? {};
     if (!symbol || typeof symbol !== 'string') {
@@ -199,7 +375,7 @@ app.post('/api/universe/add', async (req, res) => {
   }
 });
 
-app.delete('/api/universe/:symbol', (req, res) => {
+app.delete('/api/universe/:symbol', requireAuth, requireAdmin, (req, res) => {
   try {
     const sym = req.params.symbol.toUpperCase();
     removeCustomSecurity(sym);
@@ -820,7 +996,7 @@ app.get('/api/data/status', (_req, res) => {
   });
 });
 
-app.post('/api/data/ingest', async (req, res) => {
+app.post('/api/data/ingest', requireAuth, requireAdmin, async (req, res) => {
   try {
     const range = req.body?.range === '5y' ? '5y' : req.body?.range === '1y' ? '1y' : '2y';
     const run = await ingestUniverseFromYahoo(range);
@@ -913,7 +1089,7 @@ app.get('/api/workflows', (req, res) => {
   });
 });
 
-app.post('/api/workflows/run', async (req, res) => {
+app.post('/api/workflows/run', requireAuth, requireAdmin, async (req, res) => {
   try {
     const triggerType = req.body?.triggerType || 'manual';
     const fetchMarketData = Boolean(req.body?.fetchMarketData);
@@ -940,7 +1116,7 @@ app.get('/api/settings', (_req, res) => {
   res.json(getSettings());
 });
 
-app.post('/api/settings', async (req, res) => {
+app.post('/api/settings', requireAuth, requireAdmin, async (req, res) => {
   const prev = getSettings();
   const updated = saveSettings(req.body ?? {});
   const weightsChanged =
@@ -956,7 +1132,7 @@ app.post('/api/settings', async (req, res) => {
   res.json(updated);
 });
 
-app.post('/api/models/retrain', (_req, res) => {
+app.post('/api/models/retrain', requireAuth, requireAdmin, (_req, res) => {
   try {
     const summary = trainAndEvaluatePredictionEngine();
     generateDeterministicAlerts();
@@ -1097,20 +1273,22 @@ app.delete('/api/cloud/bookmarks/:id', requireAuth, async (req: AuthRequest, res
   }
 });
 
-// ---------- 19. Broker Portfolio Connectors (Groww, Zerodha, Upstox, MS Stocks/Forms) & Outbound App Webhooks ----------
+// ---------- 19. Per-User Encrypted Live Broker Connectors & Outbound Webhooks ----------
 app.get('/api/integrations/overview', requireAuth, async (req: AuthRequest, res) => {
   try {
     const uid = req.user!.uid;
     const email = req.user!.email ?? '';
     const displayName = typeof req.user!.name === 'string' ? req.user!.name : null;
     await getOrCreateUser(uid, email, displayName);
-    const [rawHoldings, webhooks] = await Promise.all([
+    const [rawHoldings, webhooks, savedCreds] = await Promise.all([
       getHoldingsForFirebaseUid(uid),
       getIntegrationsForFirebaseUid(uid),
+      getUserBrokerCredentialsMasked(uid),
     ]);
     const portfolio = await enrichHoldingsWithLiveMetrics(rawHoldings);
     res.json({
-      connectors: getServerConnectorStatuses(),
+      connectors: getServerConnectorStatuses(savedCreds),
+      savedCredentials: savedCreds,
       ...portfolio,
       webhooks,
     });
@@ -1121,6 +1299,141 @@ app.get('/api/integrations/overview', requireAuth, async (req: AuthRequest, res)
   }
 });
 
+app.post('/api/integrations/credentials', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const { broker, accountLabel, secrets } = req.body ?? {};
+    const validBrokers: BrokerProviderId[] = ['zerodha', 'upstox', 'dhan', 'groww', 'alphavantage', 'finnhub'];
+    if (!validBrokers.includes(broker)) {
+      return res.status(400).json({ error: 'Unsupported broker or market feed provider.' });
+    }
+    if (!secrets || typeof secrets !== 'object') {
+      return res.status(400).json({ error: 'Credentials payload is required.' });
+    }
+    const cleanSecrets: Record<string, string> = {};
+    for (const [k, v] of Object.entries(secrets)) {
+      if (typeof v === 'string' && v.trim()) {
+        cleanSecrets[k] = v.trim();
+      }
+    }
+    if (Object.keys(cleanSecrets).length === 0) {
+      return res.status(400).json({ error: 'Please provide at least one valid API key or token.' });
+    }
+    const saved = await saveBrokerCredential(
+      req.user!.uid,
+      req.user!.email,
+      req.user!.name,
+      {
+        broker,
+        accountLabel: typeof accountLabel === 'string' && accountLabel.trim() ? accountLabel : `${String(broker).toUpperCase()} Live`,
+        secrets: cleanSecrets,
+      }
+    );
+    res.status(201).json({ ok: true, credential: saved });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Failed to encrypt and save broker credentials';
+    res.status(400).json({ error: message });
+  }
+});
+
+app.delete('/api/integrations/credentials/:broker', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const deleted = await deleteBrokerCredential(req.user!.uid, req.params.broker);
+    if (!deleted) return res.status(404).json({ error: 'Saved broker credential not found.' });
+    res.json({ ok: true });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Failed to remove credential';
+    res.status(500).json({ error: message });
+  }
+});
+
+app.post('/api/integrations/zerodha/exchange-token', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const { apiKey, apiSecret, requestToken, accountLabel } = req.body ?? {};
+    if (typeof apiKey !== 'string' || typeof apiSecret !== 'string' || typeof requestToken !== 'string') {
+      return res.status(400).json({ error: 'apiKey, apiSecret, and requestToken are all required.' });
+    }
+    const session = await exchangeZerodhaRequestToken({ apiKey, apiSecret, requestToken });
+    const saved = await saveBrokerCredential(
+      req.user!.uid,
+      req.user!.email,
+      req.user!.name,
+      {
+        broker: 'zerodha',
+        accountLabel: typeof accountLabel === 'string' && accountLabel.trim() ? accountLabel : `Kite (${session.userId || session.userName})`,
+        secrets: {
+          apiKey: apiKey.trim(),
+          accessToken: session.accessToken,
+        },
+      }
+    );
+    res.json({
+      ok: true,
+      userName: session.userName,
+      userId: session.userId,
+      credential: saved,
+    });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Zerodha token exchange failed';
+    res.status(400).json({ error: message });
+  }
+});
+
+app.post('/api/integrations/sync-live/:broker', requireAuth, async (req: AuthRequest, res) => {
+  const broker = req.params.broker as BrokerProviderId;
+  try {
+    const stored = await getDecryptedBrokerCredential(req.user!.uid, broker);
+    if (!stored) {
+      return res.status(400).json({
+        error: `No saved API credentials for ${broker.toUpperCase()}. Save your API credentials first.`,
+      });
+    }
+
+    if (broker === 'alphavantage' || broker === 'finnhub') {
+      const testResult = await testLiveMarketApiKey(broker, stored.secrets);
+      await updateBrokerSyncStatus(req.user!.uid, broker, 'connected', null);
+      return res.json({
+        ok: true,
+        broker,
+        marketFeedCheck: testResult,
+        message: testResult.note,
+      });
+    }
+
+    let syncResult;
+    if (broker === 'zerodha') {
+      syncResult = await syncLiveZerodhaWithCreds(stored.secrets);
+    } else if (broker === 'upstox') {
+      syncResult = await syncLiveUpstoxWithCreds(stored.secrets);
+    } else if (broker === 'dhan') {
+      syncResult = await syncLiveDhanWithCreds(stored.secrets);
+    } else if (broker === 'groww') {
+      syncResult = await syncLiveGrowwWithCreds(stored.secrets);
+    } else {
+      return res.status(400).json({ error: `Unsupported live broker: ${broker}` });
+    }
+
+    await upsertHoldingsForFirebaseUid(
+      req.user!.uid,
+      req.user!.email,
+      req.user!.name,
+      syncResult.holdings,
+      true,
+      broker
+    );
+    await updateBrokerSyncStatus(req.user!.uid, broker, 'connected', null);
+
+    res.json({
+      ok: true,
+      ...syncResult,
+      syncedHoldingsCount: syncResult.holdings.length,
+    });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Live broker sync failed';
+    await updateBrokerSyncStatus(req.user!.uid, broker, 'error', message).catch(() => {});
+    res.status(400).json({ error: message });
+  }
+});
+
 app.post('/api/integrations/holdings/import-csv', requireAuth, async (req: AuthRequest, res) => {
   try {
     const uid = req.user!.uid;
@@ -1128,7 +1441,7 @@ app.post('/api/integrations/holdings/import-csv', requireAuth, async (req: AuthR
     const displayName = typeof req.user!.name === 'string' ? req.user!.name : null;
     const { broker, csvText, replaceSameBroker, autoIngestMissing } = req.body ?? {};
     const validBroker =
-      broker === 'zerodha' || broker === 'groww' || broker === 'upstox' || broker === 'ms_forms'
+      broker === 'zerodha' || broker === 'groww' || broker === 'upstox' || broker === 'dhan' || broker === 'ms_forms'
         ? broker
         : 'manual';
     if (typeof csvText !== 'string' || !csvText.trim()) {
@@ -1140,7 +1453,8 @@ app.post('/api/integrations/holdings/import-csv', requireAuth, async (req: AuthR
       email,
       displayName,
       parsed.items,
-      Boolean(replaceSameBroker)
+      Boolean(replaceSameBroker),
+      validBroker
     );
 
     const ingested: string[] = [];
@@ -1180,24 +1494,6 @@ app.post('/api/integrations/holdings/import-csv', requireAuth, async (req: AuthR
   }
 });
 
-app.post('/api/integrations/holdings/sync-env', requireAuth, async (req: AuthRequest, res) => {
-  try {
-    const broker = req.body?.broker === 'upstox' ? 'upstox' : 'zerodha';
-    const items = await syncFromConfiguredBrokerEnv(broker);
-    const saved = await upsertHoldingsForFirebaseUid(
-      req.user!.uid,
-      req.user!.email ?? '',
-      typeof req.user!.name === 'string' ? req.user!.name : null,
-      items,
-      true
-    );
-    res.json({ ok: true, broker, syncedCount: saved.length });
-  } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Live broker API sync failed';
-    res.status(400).json({ error: message });
-  }
-});
-
 app.post('/api/integrations/holdings/add', requireAuth, async (req: AuthRequest, res) => {
   try {
     const { broker, symbol, yahooSymbol, companyName, exchange, currency, quantity, avgCost, notes } = req.body ?? {};
@@ -1214,7 +1510,7 @@ app.post('/api/integrations/holdings/add', requireAuth, async (req: AuthRequest,
         : active?.yahooSymbol || (curr === 'INR' ? `${cleanSym}.NS` : cleanSym);
 
     const validBroker =
-      broker === 'zerodha' || broker === 'groww' || broker === 'upstox' || broker === 'ms_forms'
+      broker === 'zerodha' || broker === 'groww' || broker === 'upstox' || broker === 'dhan' || broker === 'ms_forms'
         ? broker
         : 'manual';
 

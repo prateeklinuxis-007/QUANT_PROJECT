@@ -9,9 +9,20 @@ export const ModelEvaluationView: React.FC = () => {
   const [modelName, setModelName] = useState<string>('gbdt_xgboost');
   const [featureSet, setFeatureSet] = useState<string>('combined');
   const [allEvals, setAllEvals] = useState<any[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+
+  const load = () => {
+    setLoading(true);
+    setError(null);
+    apiGet(`/api/evaluation?split=${split}`)
+      .then((res) => setAllEvals(res.evaluations ?? []))
+      .catch((err: any) => setError(err?.message ?? 'Failed to load model evaluation metrics'))
+      .finally(() => setLoading(false));
+  };
 
   useEffect(() => {
-    apiGet(`/api/evaluation?split=${split}`).then((res) => setAllEvals(res.evaluations ?? []));
+    load();
   }, [split]);
 
   const filteredByHorizon = allEvals.filter((e) => e.horizon === horizon);
@@ -20,8 +31,19 @@ export const ModelEvaluationView: React.FC = () => {
     filteredByHorizon.find((e) => e.modelName === modelName) ??
     filteredByHorizon[0];
 
-  if (!selected) {
-    return <div className="p-4 text-xs font-mono text-slate-400">Loading Chronological Model Evaluation...</div>;
+  if (error) {
+    return (
+      <div className="p-4 border border-red-800/60 bg-red-950/30 rounded-lg text-xs text-red-200 flex items-center justify-between gap-3">
+        <span>Unable to load evaluation metrics: {error}</span>
+        <button onClick={load} className="px-3 py-1.5 bg-red-900/50 hover:bg-red-800/60 border border-red-700/60 rounded text-xs whitespace-nowrap">
+          Retry
+        </button>
+      </div>
+    );
+  }
+
+  if (loading || !selected) {
+    return <div className="p-4 text-xs text-slate-400">Loading chronological model evaluation...</div>;
   }
 
   const m = selected.metrics;

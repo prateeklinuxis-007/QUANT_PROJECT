@@ -6,6 +6,17 @@ export const users = pgTable('users', {
   uid: text('uid').notNull().unique(),
   email: text('email').notNull(),
   displayName: text('display_name'),
+  role: text('role').notNull().default('user'), // 'admin' | 'user'
+  authProvider: text('auth_provider').notNull().default('google'), // 'google' | 'password' | 'both'
+  passwordHash: text('password_hash'),
+  fullName: text('full_name'),
+  age: integer('age'),
+  country: text('country'),
+  bio: text('bio'),
+  preferredMarket: text('preferred_market').default('ALL'),
+  preferredCurrency: text('preferred_currency').default('INR'),
+  isActive: boolean('is_active').notNull().default(true),
+  lastLoginAt: timestamp('last_login_at'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
@@ -39,7 +50,7 @@ export const brokerHoldings = pgTable('broker_holdings', {
   userId: integer('user_id')
     .references(() => users.id, { onDelete: 'cascade' })
     .notNull(),
-  broker: text('broker').notNull(), // 'zerodha' | 'groww' | 'upstox' | 'ms_forms' | 'manual'
+  broker: text('broker').notNull(), // 'zerodha' | 'groww' | 'upstox' | 'dhan' | 'ms_forms' | 'manual'
   symbol: text('symbol').notNull(),
   yahooSymbol: text('yahoo_symbol').notNull(),
   companyName: text('company_name').notNull(),
@@ -49,6 +60,22 @@ export const brokerHoldings = pgTable('broker_holdings', {
   avgCost: real('avg_cost').notNull(),
   assetClass: text('asset_class').notNull().default('EQUITY'),
   notes: text('notes'),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const brokerCredentials = pgTable('broker_credentials', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  broker: text('broker').notNull(), // 'zerodha' | 'upstox' | 'dhan' | 'groww' | 'alphavantage' | 'finnhub'
+  accountLabel: text('account_label').notNull(),
+  encryptedPayload: text('encrypted_payload').notNull(),
+  maskedPreview: text('masked_preview').notNull(),
+  status: text('status').notNull().default('saved'), // 'saved' | 'connected' | 'error'
+  lastSyncAt: timestamp('last_sync_at'),
+  lastError: text('last_error'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 
@@ -70,6 +97,7 @@ export const usersRelations = relations(users, ({ many }) => ({
   researchNotes: many(researchNotes),
   workspaceBookmarks: many(workspaceBookmarks),
   brokerHoldings: many(brokerHoldings),
+  brokerCredentials: many(brokerCredentials),
   appIntegrations: many(appIntegrations),
 }));
 
@@ -94,10 +122,16 @@ export const brokerHoldingsRelations = relations(brokerHoldings, ({ one }) => ({
   }),
 }));
 
+export const brokerCredentialsRelations = relations(brokerCredentials, ({ one }) => ({
+  owner: one(users, {
+    fields: [brokerCredentials.userId],
+    references: [users.id],
+  }),
+}));
+
 export const appIntegrationsRelations = relations(appIntegrations, ({ one }) => ({
   owner: one(users, {
     fields: [appIntegrations.userId],
     references: [users.id],
   }),
 }));
-

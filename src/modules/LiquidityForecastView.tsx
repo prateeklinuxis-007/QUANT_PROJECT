@@ -16,14 +16,32 @@ export const LiquidityForecastView: React.FC<LiquidityForecastViewProps> = ({
   const [horizon, setHorizon] = useState<'short' | 'medium'>('short');
   const [modelName, setModelName] = useState<string>('gbdt_xgboost');
   const [data, setData] = useState<any>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadForecast = () => {
+    setError(null);
+    apiGet(`/api/forecast?horizon=${horizon}&model=${modelName}&symbol=${encodeURIComponent(symbol)}`)
+      .then(setData)
+      .catch((err) => setError(err?.message ?? 'Failed to load liquidity forecast'));
+  };
 
   useEffect(() => {
-    apiGet(`/api/forecast?horizon=${horizon}&model=${modelName}&symbol=${encodeURIComponent(symbol)}`)
-      .then(setData);
+    loadForecast();
   }, [horizon, modelName, symbol]);
 
+  if (error) {
+    return (
+      <div className="p-6">
+        <div className="rounded-xl border border-red-900/50 bg-red-950/20 p-4 text-sm text-red-200 flex items-center justify-between">
+          <span>{error}</span>
+          <button onClick={loadForecast} className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium">Retry</button>
+        </div>
+      </div>
+    );
+  }
+
   if (!data) {
-    return <div className="p-4 text-xs font-mono text-slate-400">Loading Liquidity Stress Forecast Desk...</div>;
+    return <div className="p-6 text-sm text-slate-400">Loading Liquidity Stress Forecast...</div>;
   }
 
   const { latestPrediction, symbolTimeline, crossStock, evaluation } = data;

@@ -5,19 +5,29 @@ import { TerminalPanel } from '../components/TerminalPanel';
 interface SettingsViewProps {
   onLayoutPresetChange: (preset: any) => void;
   onResetLayouts: () => void;
+  userRole?: 'admin' | 'user';
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   onLayoutPresetChange,
   onResetLayouts,
+  userRole = 'user',
 }) => {
   const [settings, setSettings] = useState<any>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [retraining, setRetraining] = useState(false);
 
+  const loadSettings = () => {
+    setLoadError(null);
+    apiGet('/api/settings')
+      .then(setSettings)
+      .catch((err: any) => setLoadError(err?.message ?? 'Failed to load model settings'));
+  };
+
   useEffect(() => {
-    apiGet('/api/settings').then(setSettings);
+    loadSettings();
   }, []);
 
   const save = async () => {
@@ -27,7 +37,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       const res = await apiPost('/api/settings', settings);
       setSettings(res);
       onLayoutPresetChange(res.activeLayoutPreset);
-      setStatus('Settings saved and indicators/alerts updated across active NSE universe.');
+      setStatus('Settings saved and indicators/alerts updated across active universe.');
+    } catch (err: any) {
+      setStatus(`Error: ${err?.message ?? 'Only Admin can modify global model parameters.'}`);
     } finally {
       setSaving(false);
     }
@@ -39,13 +51,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     try {
       const res = await apiPost('/api/models/retrain');
       setStatus(`Models retrained across ${res.summary.totalSamples} observations.`);
+    } catch (err: any) {
+      setStatus(`Error: ${err?.message ?? 'Only Admin can retrain global models.'}`);
     } finally {
       setRetraining(false);
     }
   };
 
+  if (loadError) {
+    return (
+      <div className="p-4 border border-red-800/60 bg-red-950/30 rounded-lg text-xs text-red-200 flex items-center justify-between gap-3">
+        <span>Unable to load settings: {loadError}</span>
+        <button onClick={loadSettings} className="px-3 py-1.5 bg-red-900/50 hover:bg-red-800/60 border border-red-700/60 rounded text-xs whitespace-nowrap">
+          Retry
+        </button>
+      </div>
+    );
+  }
+
   if (!settings) {
-    return <div className="p-4 text-xs font-mono text-slate-400">Loading settings...</div>;
+    return <div className="p-4 text-xs text-slate-400">Loading settings...</div>;
   }
 
   const cw = settings.customWeights ?? {
@@ -58,7 +83,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   return (
     <div className="p-1.5 grid grid-cols-1 lg:grid-cols-2 gap-1.5 bg-[#04070c]">
-      <TerminalPanel title="Alert Thresholds & Model Configuration" subtitle="Persisted in SQLite settings store">
+      <TerminalPanel
+        title="Alert Thresholds & Model Configuration"
+        subtitle={userRole === 'admin' ? 'Admin global configuration' : 'Read-only system configuration (contact Admin to adjust)'}
+      >
         <div className="space-y-3 text-xs font-mono">
           <div className="grid grid-cols-2 gap-2.5">
             <label className="block">
@@ -172,12 +200,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 pt-2">
-            <button onClick={save} disabled={saving} className="px-3 py-1.5 bg-teal-600/80 hover:bg-teal-500 text-white font-semibold disabled:opacity-50">
-              {saving ? 'Applying...' : 'Save & Recompute Universe'}
-            </button>
-            <button onClick={retrain} disabled={retraining} className="px-3 py-1.5 border border-[#162231] hover:border-sky-500 text-slate-200">
-              {retraining ? 'Retraining...' : 'Retrain Prediction Models'}
-            </button>
+            {userRole === 'admin' && (
+              <>
+                <button onClick={save} disabled={saving} className="px-3 py-1.5 bg-teal-600/80 hover:bg-teal-500 text-white font-semibold disabled:opacity-50">
+                  {saving ? 'Applying...' : 'Save & Recompute Universe'}
+                </button>
+                <button onClick={retrain} disabled={retraining} className="px-3 py-1.5 border border-[#162231] hover:border-sky-500 text-slate-200">
+                  {retraining ? 'Retraining...' : 'Retrain Prediction Models'}
+                </button>
+              </>
+            )}
             <button onClick={onResetLayouts} className="px-3 py-1.5 border border-[#162231] hover:border-amber-500 text-slate-200">
               Restore Default Panel Layout
             </button>
@@ -187,13 +219,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </TerminalPanel>
 
-      <TerminalPanel title="Dynamic Universe & Quantitative Integrity" subtitle="Open NSE security coverage & strict validation boundaries">
+      <TerminalPanel title="Dynamic Universe & Quantitative Integrity" subtitle="Open global & NSE security coverage with strict validation">
         <div className="text-xs text-slate-300 space-y-2.5 leading-relaxed">
           <p>
-            The terminal is initialized with core NIFTY-50 equities benchmarked against <span className="font-mono text-teal-300">^NSEI</span> and supports <strong className="text-slate-100">unlimited custom NSE (.NS) additions</strong> via live Yahoo Search, Bhavcopy CSV import, URL scraping, manual OHLCV/delivery entry, or natural-language AI acquisition.
+            Syantex Markets is initialized with core NIFTY-50 equities benchmarked against <span className="font-mono text-teal-300">^NSEI</span> and supports <strong className="text-slate-100">unlimited custom NSE (.NS) and US equity additions</strong> via live search, Bhavcopy CSV import, URL scraping, manual OHLCV entry, or natural-language ingestion.
           </p>
           <p className="text-slate-400">
-            All econometric models (GARCH(1,1) MLE, 3-State Gaussian HMM, Isolation Forest) and ML classifiers (Logistic, Regularised Logistic, Random Forest, GBDT) execute deterministically on the Node.js/SQLite server with chronological 20-session purge/embargo gaps to eliminate look-ahead leakage.
+            All econometric models (GARCH(1,1) MLE, 3-State Gaussian HMM, Isolation Forest) and ML classifiers (Logistic, Regularised Logistic, Random Forest, GBDT) execute deterministically on the backend with chronological 20-session purge/embargo gaps to eliminate look-ahead leakage.
           </p>
         </div>
       </TerminalPanel>

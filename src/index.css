@@ -2,28 +2,29 @@
 
 @layer base {
   :root {
-    --bg-terminal: #04070c;
-    --bg-panel: #080c12;
-    --bg-panel-header: #060a0f;
-    --bg-panel-elevated: #0d141f;
-    --border-hairline: #162231;
-    --border-active: #0ea5e9;
-    --text-primary: #e2e8f0;
+    --bg-canvas: #090d16;
+    --bg-surface: #0f1623;
+    --bg-surface-elevated: #141d2e;
+    --border-hairline: #1e293b;
+    --border-focus: #14b8a6;
+    --text-primary: #f1f5f9;
     --text-secondary: #94a3b8;
     --text-muted: #64748b;
   }
 
   html,
   body {
-    background-color: var(--bg-terminal);
+    background-color: var(--bg-canvas);
     color: var(--text-primary);
     font-family: 'DM Sans', system-ui, -apple-system, sans-serif;
     letter-spacing: 0.005em;
-    font-size: 13px;
+    font-size: 13.5px;
+    -webkit-font-smoothing: antialiased;
   }
 
   h1, h2, h3, h4, .font-display {
     font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+    text-wrap: balance;
   }
 
   .font-mono, code, pre, .tabular-nums {
@@ -32,79 +33,63 @@
   }
 }
 
-/* Razor-thin terminal scrollbars */
 ::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: #04070c;
+  background: #090d16;
 }
 ::-webkit-scrollbar-thumb {
-  background: #1b2838;
+  background: #1e293b;
+  border-radius: 3px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #2c4059;
+  background: #334155;
 }
 
-/* Official Google Sign-In Material Button */
 .gsi-material-button {
   -moz-user-select: none;
   -webkit-user-select: none;
   -ms-user-select: none;
   background-color: #ffffff;
-  background-image: none;
-  border: 1px solid #747775;
-  border-radius: 4px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
   box-sizing: border-box;
-  color: #1f1f1f;
+  color: #0f172a;
   cursor: pointer;
-  font-family: 'Roboto', system-ui, -apple-system, sans-serif;
+  font-family: 'DM Sans', system-ui, -apple-system, sans-serif;
   font-size: 14px;
-  height: 40px;
-  letter-spacing: 0.25px;
+  font-weight: 600;
+  height: 42px;
   outline: none;
   overflow: hidden;
-  padding: 0 14px;
+  padding: 0 16px;
   position: relative;
   text-align: center;
-  transition: background-color 0.218s, border-color 0.218s, box-shadow 0.218s;
+  transition: background-color 0.18s ease, box-shadow 0.18s ease;
   vertical-align: middle;
   white-space: nowrap;
-  width: auto;
-  max-width: 400px;
-  min-width: min-content;
+  width: 100%;
 }
 .gsi-material-button:disabled {
   cursor: default;
-  background-color: #ffffff61;
-  border-color: #1f1f1f1f;
+  opacity: 0.6;
 }
 .gsi-material-button .gsi-material-button-icon {
-  height: 20px;
-  margin-right: 12px;
-  min-width: 20px;
-  width: 20px;
+  height: 18px;
+  margin-right: 10px;
+  min-width: 18px;
+  width: 18px;
 }
 .gsi-material-button .gsi-material-button-content-wrapper {
   display: flex;
   align-items: center;
-  flex-direction: row;
-  flex-wrap: nowrap;
+  justify-content: center;
   height: 100%;
-  justify-content: space-between;
-  position: relative;
   width: 100%;
 }
-.gsi-material-button .gsi-material-button-contents {
-  flex-grow: 1;
-  font-weight: 500;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  vertical-align: top;
-}
 .gsi-material-button:hover:not(:disabled) {
-  box-shadow: 0 1px 2px 0 rgba(60, 64, 67, 0.3), 0 1px 3px 1px rgba(60, 64, 67, 0.15);
   background-color: #f8fafc;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.12);
 }
-
