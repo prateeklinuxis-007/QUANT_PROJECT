@@ -1,10 +1,11 @@
-import { Send } from 'lucide-react';
+import { Send, Trash2 } from 'lucide-react';
 import React, { useState } from 'react';
 import { apiPost } from '../api';
 import { TerminalPanel } from '../components/TerminalPanel';
 
 interface AiAssistantViewProps {
   symbol: string;
+  onUniverseChanged?: () => void;
 }
 
 interface ChatEntry {
@@ -13,22 +14,22 @@ interface ChatEntry {
   toolsCalled?: Array<{ name: string; args: Record<string, any>; resultSummary: string }>;
 }
 
-export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ symbol }) => {
+export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ symbol, onUniverseChanged }) => {
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [messages, setMessages] = useState<ChatEntry[]>([
     {
       role: 'assistant',
-      text: `Ready. Ask any quantitative research question about ${symbol} or the NSE universe. All metrics, GARCH fits, anomalies, and stress forecasts are retrieved from the SQLite quantitative store via deterministic tools.`,
+      text: `Ready. Ask any quantitative research question about ${symbol}, any Indian NSE (.NS) company, or any Global stock (MSFT, GOOGL, AAPL, NVDA). I maintain multi-turn context, fetch live intraday quotes, run OU/Heston/Jump-Diffusion calibrations, and auto-ingest missing equities into SQLite.`,
     },
   ]);
 
   const suggestedPrompts = [
-    `Why did ${symbol}'s liquidity score change recently?`,
+    `Fetch the live intraday price & 5m bars for ${symbol} and summarize its liquidity risk.`,
+    `Ingest MSFT and GOOGL, then compare their volatility and liquidity against TCS and INFY.`,
+    `Run an Ornstein-Uhlenbeck empirical calibration and Merton Jump-Diffusion stress check for ${symbol}.`,
     `Compare the last 20 sessions with the previous 20 sessions for ${symbol}.`,
-    `Is GARCH(1,1) volatility increasing for ${symbol}, and what HMM regime is it in?`,
-    `Discover and ingest TRENT.NS into SQLite, then analyze its GARCH volatility and liquidity score.`,
-    `Pull latest Google News RSS headlines for ${symbol} and summarize liquidity risks.`,
+    `Pull latest Google News RSS headlines for ${symbol} and summarize catalysts.`,
     `Which ML model performed best on the out-of-sample chronological test split?`,
   ];
 
@@ -36,10 +37,20 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ symbol }) => {
     const q = (questionText ?? input).trim();
     if (!q || loading) return;
     if (!questionText) setInput('');
+
+    const historyPayload = messages
+      .filter((m): m is { role: 'user' | 'assistant'; text: string } => m.role === 'user' || m.role === 'assistant')
+      .slice(-8)
+      .map((m) => ({ role: m.role, text: m.text }));
+
     setMessages((prev) => [...prev, { role: 'user', text: q }]);
     setLoading(true);
     try {
-      const res = await apiPost('/api/assistant/query', { question: q, activeSymbol: symbol });
+      const res = await apiPost('/api/assistant/query', {
+        question: q,
+        activeSymbol: symbol,
+        history: historyPayload,
+      });
       const extraNote = res.ingestedSymbols?.length
         ? `\n\n[Autonomous DB Update: Ingested & computed models for ${res.ingestedSymbols.join(', ')}]`
         : '';
@@ -47,6 +58,9 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ symbol }) => {
         ...prev,
         { role: 'assistant', text: `${res.answer}${extraNote}`, toolsCalled: res.toolsCalled },
       ]);
+      if (res.ingestedSymbols?.length > 0) {
+        onUniverseChanged?.();
+      }
     } catch (err: any) {
       setMessages((prev) => [
         ...prev,
@@ -63,12 +77,26 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ symbol }) => {
         <div className="px-3 py-2 border-b border-[#1e293b] bg-[#0d131f] flex items-center justify-between">
           <div>
             <h3 className="text-xs font-semibold text-slate-100 font-display">
-              AI Quantitative Research Assistant
+              AI Quantitative Research Assistant (Multi-Turn Memory + Live Global/NSE Tools)
             </h3>
             <p className="text-[11px] text-slate-400">
-              Tool-grounded synthesis over stored NSE observations & deterministic calculations (Focus: {symbol})
+              Tool-grounded synthesis over live intraday quotes, global/NSE stocks &amp; stochastic engines (Focus: {symbol})
             </p>
           </div>
+          <button
+            onClick={() =>
+              setMessages([
+                {
+                  role: 'assistant',
+                  text: `Conversation reset. Active focus: ${symbol}. Ask about live intraday quotes, global or NSE stocks, or stochastic models.`,
+                },
+              ])
+            }
+            className="flex items-center gap-1 px-2 py-1 border border-[#1e293b] hover:border-slate-500 text-[10px] font-mono text-slate-400"
+          >
+            <Trash2 className="w-3 h-3" />
+            Clear
+          </button>
         </div>
 
         <div className="flex-1 overflow-y-auto p-3 space-y-3">
@@ -103,7 +131,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ symbol }) => {
           ))}
           {loading && (
             <div className="text-xs font-mono text-teal-300 px-2">
-              Calling deterministic quantitative tools & synthesizing response...
+              Executing live market &amp; stochastic tools and synthesizing response...
             </div>
           )}
         </div>
@@ -119,7 +147,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ symbol }) => {
             type="text"
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder={`Ask about ${symbol} liquidity, GARCH volatility, anomalies, or ML model performance...`}
+            placeholder={`Ask about ${symbol}, add MSFT/GOOGL, run OU calibration, or fetch live intraday price...`}
             className="flex-1 bg-[#090d16] border border-[#1e293b] px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-teal-500"
           />
           <button
@@ -151,9 +179,9 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ symbol }) => {
 
         <TerminalPanel title="Assistant Integrity Guardrails" subtitle="Controlled tool-execution policy">
           <ul className="text-[11px] text-slate-400 space-y-1.5 list-disc pl-4">
-            <li>Retrieves stored SQLite observations & model diagnostics via backend tools.</li>
-            <li>Explicitly separates observed OHLCV/Amihud data from GARCH, HMM, Monte Carlo, and ML estimates.</li>
-            <li>Never alters historical records or model parameters.</li>
+            <li>Retrieves real-time 5m quotes &amp; SQLite EOD data via backend tools.</li>
+            <li>Preserves exact currencies (INR ₹ vs USD $) per exchange.</li>
+            <li>Calibrates OU, Jump-Diffusion, and Heston models deterministically.</li>
             <li>Reports missing delivery/order-book fields transparently.</li>
           </ul>
         </TerminalPanel>

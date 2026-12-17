@@ -14,7 +14,9 @@ export type ModuleId =
   | 'alerts'
   | 'assistant'
   | 'datacentre'
+  | 'integrations'
   | 'workflows'
+  | 'workspace'
   | 'settings';
 
 export type LiquidityCategory =
@@ -29,6 +31,8 @@ export interface SecurityMeta {
   yahooSymbol: string;
   companyName: string;
   sector: string;
+  exchange?: string;
+  currency?: string;
   isBenchmark: boolean;
   inclusionReason: string;
 }

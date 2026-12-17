@@ -26,6 +26,8 @@ import {
 import {
   addAndIngestCustomSymbol,
   fetchGoogleNewsRss,
+  fetchLiveBatchQuotes,
+  fetchLiveQuoteAndIntraday,
   getActiveUniverse,
   getStoredObservations,
   ingestNseBhavcopyCsv,
@@ -33,11 +35,19 @@ import {
   removeCustomSecurity,
   runDataValidationAudit,
   scrapePermittedWebUrl,
-  searchYahooNseEquities,
+  searchYahooEquitiesGlobalAndIndia,
   seedSecuritiesMetadata,
   upsertManualObservationRows,
+  validatePublicHttpUrl,
 } from './backend/data/adapters.ts';
 import { db, initDatabase } from './backend/database/db.ts';
+import {
+  dispatchWebhookNotification,
+  enrichHoldingsWithLiveMetrics,
+  getServerConnectorStatuses,
+  parseBrokerHoldingsCsv,
+  syncFromConfiguredBrokerEnv,
+} from './backend/integrations/connectors.ts';
 import {
   computeLiquidityIndicatorsForSymbol,
   getAllLatestIndicators,
@@ -53,11 +63,14 @@ import {
 } from './backend/prediction/mlEngine.ts';
 import { getStoredRegimes } from './backend/regimes/hmm.ts';
 import {
+  calibrateOuParameters,
   compareEmpiricalVsGbm,
   runMonteCarloScenario,
   simulateBrownianMotion,
   simulateGbmAndIto,
   simulateGeneralSde,
+  simulateHestonModel,
+  simulateJumpDiffusion,
 } from './backend/stochastic/simulator.ts';
 import { ForecastHorizon, ModelFamily } from './backend/types.ts';
 import {
@@ -66,6 +79,24 @@ import {
   forecastGarchTermStructure,
   getStoredGarch,
 } from './backend/volatility/garch.ts';
+import {
+  addBookmarkForFirebaseUid,
+  createIntegrationForFirebaseUid,
+  createNoteForFirebaseUid,
+  deleteBookmarkForFirebaseUid,
+  deleteHoldingForFirebaseUid,
+  deleteIntegrationForFirebaseUid,
+  deleteNoteForFirebaseUid,
+  getBookmarksForFirebaseUid,
+  getHoldingsForFirebaseUid,
+  getIntegrationsForFirebaseUid,
+  getNotesForFirebaseUid,
+  getOrCreateUser,
+  markIntegrationTriggered,
+  updateNoteForFirebaseUid,
+  upsertHoldingsForFirebaseUid,
+} from './src/db/workspaceStore.ts';
+import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 
 initDatabase();
 seedSecuritiesMetadata();
@@ -92,7 +123,19 @@ ensureSeededDataOnBoot()
   });
 
 const app = express();
+app.set('trust proxy', true);
 app.use(express.json({ limit: '12mb' }));
+app.use((_req, res, next) => {
+  // Allow Firebase/Google signInWithPopup across mapped custom domains
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+  next();
+});
+
+app.get('/healthz', (req, res) => {
+  const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim();
+  const host = String(req.headers['x-forwarded-host'] || req.get('host') || 'localhost:3000').split(',')[0].trim();
+  res.json({ ok: true, status: 'healthy', host, origin: `${proto}://${host}` });
+});
 
 // ---------- System Status ----------
 app.get('/api/status', (_req, res) => {
@@ -120,12 +163,14 @@ app.get('/api/status', (_req, res) => {
   });
 });
 
-// ---------- Dynamic Universe Discovery & Management ----------
+// ---------- Dynamic Universe Discovery & Management (Global + India) ----------
 app.get('/api/universe/search', async (req, res) => {
   try {
     const q = String(req.query.q || '').trim();
-    const matches = await searchYahooNseEquities(q);
-    res.json({ query: q, matches });
+    const rawScope = String(req.query.scope || 'all').toLowerCase();
+    const scope = rawScope === 'india' || rawScope === 'global' ? rawScope : 'all';
+    const matches = await searchYahooEquitiesGlobalAndIndia(q, scope);
+    res.json({ query: q, scope, matches });
   } catch (err: any) {
     res.status(500).json({ error: err?.message ?? 'Search failed' });
   }
@@ -133,7 +178,7 @@ app.get('/api/universe/search', async (req, res) => {
 
 app.post('/api/universe/add', async (req, res) => {
   try {
-    const { symbol, yahooSymbol, companyName, sector, range } = req.body ?? {};
+    const { symbol, yahooSymbol, companyName, sector, exchange, currency, range } = req.body ?? {};
     if (!symbol || typeof symbol !== 'string') {
       return res.status(400).json({ error: 'symbol is required' });
     }
@@ -142,13 +187,15 @@ app.post('/api/universe/add', async (req, res) => {
       yahooSymbol,
       companyName,
       sector,
+      exchange,
+      currency,
       range: range === '5y' ? '5y' : range === '1y' ? '1y' : '2y',
     });
     recomputeSymbolAnalytics(added.meta.symbol);
     generateDeterministicAlerts();
     res.json({ ok: true, ...added });
   } catch (err: any) {
-    res.status(400).json({ error: err?.message ?? 'Failed to add NSE symbol' });
+    res.status(400).json({ error: err?.message ?? 'Failed to add equity symbol' });
   }
 });
 
@@ -159,6 +206,32 @@ app.delete('/api/universe/:symbol', (req, res) => {
     res.json({ ok: true, removed: sym });
   } catch (err: any) {
     res.status(400).json({ error: err?.message ?? 'Failed to remove symbol' });
+  }
+});
+
+// ---------- Live Intraday Auto-Polling Quote Endpoints ----------
+app.get('/api/market/live-quote/:symbol', async (req, res) => {
+  try {
+    const sym = req.params.symbol.toUpperCase();
+    const yahooSym = typeof req.query.yahooSymbol === 'string' ? req.query.yahooSymbol : undefined;
+    const rawInterval = String(req.query.interval || '5m');
+    const interval = rawInterval === '1m' || rawInterval === '15m' ? rawInterval : '5m';
+    const snapshot = await fetchLiveQuoteAndIntraday(sym, yahooSym, interval);
+    res.json(snapshot);
+  } catch (err: any) {
+    res.status(502).json({ error: err?.message ?? 'Live intraday quote fetch failed' });
+  }
+});
+
+app.post('/api/market/live-batch', async (req, res) => {
+  try {
+    const symbols = Array.isArray(req.body?.symbols)
+      ? req.body.symbols.map((s: any) => String(s).toUpperCase()).filter(Boolean)
+      : [];
+    const quotes = await fetchLiveBatchQuotes(symbols);
+    res.json({ quotes, fetchedAtIso: new Date().toISOString() });
+  } catch (err: any) {
+    res.status(502).json({ error: err?.message ?? 'Live batch quote fetch failed' });
   }
 });
 
@@ -266,7 +339,9 @@ app.get('/api/overview', (req, res) => {
       return {
         symbol: d.symbol,
         companyName: m?.companyName ?? d.symbol,
-        sector: m?.sector ?? 'NSE Equity',
+        sector: m?.sector ?? 'Equity',
+        exchange: m?.exchange ?? 'NSE',
+        currency: m?.currency ?? 'INR',
         close: d.close,
         dayReturnPct: d.simpleReturn != null ? Number((d.simpleReturn * 100).toFixed(2)) : 0,
         turnoverCr: Number((d.turnover / 1e7).toFixed(2)),
@@ -297,6 +372,8 @@ app.get('/api/liquidity/universe', (_req, res) => {
       ...ind,
       companyName: metaMap.get(ind.symbol)?.companyName ?? ind.symbol,
       sector: metaMap.get(ind.symbol)?.sector ?? 'Unknown',
+      exchange: metaMap.get(ind.symbol)?.exchange ?? 'NSE',
+      currency: metaMap.get(ind.symbol)?.currency ?? 'INR',
     })),
   });
 });
@@ -470,8 +547,24 @@ app.post('/api/stochastic/sde', (req, res) => {
   res.json(simulateGeneralSde(req.body));
 });
 
+app.get('/api/stochastic/ou-calibrate/:symbol', (req, res) => {
+  const sym = req.params.symbol.toUpperCase();
+  const target = req.query.series === 'realisedVol20' ? 'realisedVol20' : 'liquidityScore';
+  const cal = calibrateOuParameters(sym, target);
+  if (!cal) return res.status(404).json({ error: `Insufficient series observations for ${sym}` });
+  res.json(cal);
+});
+
 app.post('/api/stochastic/gbm', (req, res) => {
   res.json(simulateGbmAndIto(req.body));
+});
+
+app.post('/api/stochastic/jump-diffusion', (req, res) => {
+  res.json(simulateJumpDiffusion(req.body));
+});
+
+app.post('/api/stochastic/heston', (req, res) => {
+  res.json(simulateHestonModel(req.body));
 });
 
 app.get('/api/stochastic/empirical/:symbol', (req, res) => {
@@ -583,8 +676,12 @@ app.get('/api/crossstock', (req, res) => {
     }
   }
 
+  const metaMap = new Map(activeUniverse.map((u) => [u.symbol, u]));
   const allLatest = getAllLatestIndicators().map((d) => ({
     symbol: d.symbol,
+    companyName: metaMap.get(d.symbol)?.companyName ?? d.symbol,
+    exchange: metaMap.get(d.symbol)?.exchange ?? 'NSE',
+    currency: metaMap.get(d.symbol)?.currency ?? 'INR',
     close: d.close,
     liquidityScore: d.liquidityScore,
     liquidityCategory: d.liquidityCategory,
@@ -679,12 +776,18 @@ app.post('/api/alerts/recompute', (_req, res) => {
 
 // ---------- 14. AI Quantitative Research Assistant ----------
 app.post('/api/assistant/query', async (req, res) => {
-  const { question, activeSymbol } = req.body;
+  const { question, activeSymbol, history } = req.body ?? {};
   if (!question || typeof question !== 'string') {
     return res.status(400).json({ error: 'Question text is required.' });
   }
   try {
-    const result = await runQuantAssistantQuery({ question, activeSymbol });
+    const cleanHistory = Array.isArray(history)
+      ? history
+          .filter((h: any) => h && (h.role === 'user' || h.role === 'assistant') && typeof h.text === 'string')
+          .slice(-8)
+          .map((h: any) => ({ role: h.role as 'user' | 'assistant', text: h.text.slice(0, 2000) }))
+      : [];
+    const result = await runQuantAssistantQuery({ question, activeSymbol, history: cleanHistory });
     res.json(result);
   } catch (err: any) {
     res.status(500).json({ error: err?.message ?? 'Gemini assistant call failed.' });
@@ -700,11 +803,11 @@ app.get('/api/data/status', (_req, res) => {
     runs: runs.map((r) => ({ ...r, warnings: JSON.parse(r.warnings_json || '[]') })),
     sourceCapabilities: [
       {
-        provider: 'Yahoo Finance NSE (.NS) EOD Adapter',
+        provider: 'Yahoo Finance Global & NSE (.NS) Live + EOD Adapter',
         status: 'Active',
-        fieldsProvided: 'Open, High, Low, Close, Adjusted Close, Volume, IST Trading Date',
-        fieldsUnavailable: 'Exact Exchange Turnover (estimated as Close x Volume), Number of Trades, Delivery Qty, Delivery %, Order Book Depth',
-        terms: 'Delayed / End-of-Day market data for research workstation use.',
+        fieldsProvided: 'Open, High, Low, Close, Adjusted Close, Volume, Live 5m Intraday Quotes (INR & USD)',
+        fieldsUnavailable: 'Exact Exchange Turnover (estimated as Close x Volume), Number of Trades, Delivery Qty, Delivery %',
+        terms: 'Live intraday polling + historical OHLCV for global & NSE research workstation use.',
       },
       {
         provider: 'NSE Official Bhavcopy & Sec-wise Delivery CSV Adapter',
@@ -744,11 +847,11 @@ app.post('/api/data/upload-bhavcopy', async (req, res) => {
 
 app.post('/api/data/manual', (req, res) => {
   try {
-    const { symbol, companyName, sector, rows } = req.body ?? {};
+    const { symbol, companyName, sector, exchange, currency, rows } = req.body ?? {};
     if (!symbol || !Array.isArray(rows) || rows.length === 0) {
       return res.status(400).json({ error: 'symbol and non-empty rows array required' });
     }
-    const result = upsertManualObservationRows({ symbol, companyName, sector, rows });
+    const result = upsertManualObservationRows({ symbol, companyName, sector, exchange, currency, rows });
     recomputeSymbolAnalytics(result.symbol);
     generateDeterministicAlerts();
     res.json({ ok: true, ...result });
@@ -798,8 +901,11 @@ app.get('/api/news/:symbol', async (req, res) => {
 });
 
 // ---------- 16. Agent Workflow Centre (LangGraph Roles + n8n + MCP) ----------
-app.get('/api/workflows', (_req, res) => {
-  const appUrl = process.env.APP_URL || 'http://localhost:3000';
+app.get('/api/workflows', (req, res) => {
+  const fwdProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim();
+  const fwdHost = String(req.headers['x-forwarded-host'] || req.get('host') || '').split(',')[0].trim();
+  const detectedOrigin = fwdHost ? `${fwdProto}://${fwdHost}` : '';
+  const appUrl = detectedOrigin || process.env.APP_URL || 'http://localhost:3000';
   res.json({
     logs: getWorkflowLogs(),
     n8nBlueprint: getN8nWorkflowBlueprint(appUrl),
@@ -860,17 +966,466 @@ app.post('/api/models/retrain', (_req, res) => {
   }
 });
 
+// ---------- 18. Cloud SQL Protected User Research Notes & Workspace Bookmarks ----------
+app.get('/api/cloud/workspace', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const uid = req.user!.uid;
+    const email = req.user!.email ?? '';
+    const displayName = typeof req.user!.name === 'string' ? req.user!.name : null;
+    await getOrCreateUser(uid, email, displayName);
+    const [notes, bookmarks] = await Promise.all([
+      getNotesForFirebaseUid(uid),
+      getBookmarksForFirebaseUid(uid),
+    ]);
+    res.json({ notes, bookmarks });
+  } catch (error: unknown) {
+    console.error('Failed to load Cloud SQL workspace items:', error);
+    const message = error instanceof Error ? error.message : 'Failed to load workspace items';
+    res.status(500).json({ error: message });
+  }
+});
+
+app.post('/api/cloud/notes', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const uid = req.user!.uid;
+    const email = req.user!.email ?? '';
+    const displayName = typeof req.user!.name === 'string' ? req.user!.name : null;
+    const { symbol, title, content, docId } = req.body ?? {};
+    if (
+      typeof symbol !== 'string' ||
+      !symbol.trim() ||
+      typeof title !== 'string' ||
+      !title.trim() ||
+      typeof content !== 'string'
+    ) {
+      return res.status(400).json({ error: 'symbol, title, and content are required.' });
+    }
+    const note = await createNoteForFirebaseUid(uid, email, displayName, {
+      symbol: symbol.slice(0, 32),
+      title: title.slice(0, 200),
+      content: content.slice(0, 50000),
+      docId: typeof docId === 'string' && docId.trim() ? docId.trim().slice(0, 128) : null,
+    });
+    res.status(201).json({ note });
+  } catch (error: unknown) {
+    console.error('Failed to save Cloud SQL note:', error);
+    const message = error instanceof Error ? error.message : 'Failed to save research note';
+    res.status(500).json({ error: message });
+  }
+});
+
+app.put('/api/cloud/notes/:id', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const noteId = Number(req.params.id);
+    if (!Number.isInteger(noteId) || noteId <= 0) {
+      return res.status(400).json({ error: 'Invalid note ID.' });
+    }
+    const { symbol, title, content, docId } = req.body ?? {};
+    const updated = await updateNoteForFirebaseUid(req.user!.uid, noteId, {
+      symbol: typeof symbol === 'string' && symbol.trim() ? symbol.slice(0, 32) : undefined,
+      title: typeof title === 'string' && title.trim() ? title.slice(0, 200) : undefined,
+      content: typeof content === 'string' ? content.slice(0, 50000) : undefined,
+      docId: docId === null ? null : typeof docId === 'string' ? docId.trim().slice(0, 128) : undefined,
+    });
+    if (!updated) return res.status(404).json({ error: 'Note not found.' });
+    res.json({ note: updated });
+  } catch (error: unknown) {
+    console.error('Failed to update Cloud SQL note:', error);
+    const message = error instanceof Error ? error.message : 'Failed to update research note';
+    res.status(500).json({ error: message });
+  }
+});
+
+app.delete('/api/cloud/notes/:id', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const noteId = Number(req.params.id);
+    if (!Number.isInteger(noteId) || noteId <= 0) {
+      return res.status(400).json({ error: 'Invalid note ID.' });
+    }
+    const deleted = await deleteNoteForFirebaseUid(req.user!.uid, noteId);
+    if (!deleted) return res.status(404).json({ error: 'Note not found.' });
+    res.json({ ok: true });
+  } catch (error: unknown) {
+    console.error('Failed to delete Cloud SQL note:', error);
+    const message = error instanceof Error ? error.message : 'Failed to delete research note';
+    res.status(500).json({ error: message });
+  }
+});
+
+app.post('/api/cloud/bookmarks', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const uid = req.user!.uid;
+    const email = req.user!.email ?? '';
+    const displayName = typeof req.user!.name === 'string' ? req.user!.name : null;
+    const { itemType, externalId, title, symbol } = req.body ?? {};
+    if (
+      (itemType !== 'doc' && itemType !== 'task' && itemType !== 'email') ||
+      typeof externalId !== 'string' ||
+      !externalId.trim() ||
+      typeof title !== 'string' ||
+      !title.trim()
+    ) {
+      return res.status(400).json({ error: 'Valid itemType, externalId, and title are required.' });
+    }
+    const bookmark = await addBookmarkForFirebaseUid(uid, email, displayName, {
+      itemType,
+      externalId: externalId.trim().slice(0, 200),
+      title: title.trim().slice(0, 240),
+      symbol: typeof symbol === 'string' && symbol.trim() ? symbol.trim().slice(0, 32) : null,
+    });
+    res.status(201).json({ bookmark });
+  } catch (error: unknown) {
+    console.error('Failed to save Cloud SQL bookmark:', error);
+    const message = error instanceof Error ? error.message : 'Failed to save bookmark';
+    res.status(500).json({ error: message });
+  }
+});
+
+app.delete('/api/cloud/bookmarks/:id', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const bookmarkId = Number(req.params.id);
+    if (!Number.isInteger(bookmarkId) || bookmarkId <= 0) {
+      return res.status(400).json({ error: 'Invalid bookmark ID.' });
+    }
+    const deleted = await deleteBookmarkForFirebaseUid(req.user!.uid, bookmarkId);
+    if (!deleted) return res.status(404).json({ error: 'Bookmark not found.' });
+    res.json({ ok: true });
+  } catch (error: unknown) {
+    console.error('Failed to delete Cloud SQL bookmark:', error);
+    const message = error instanceof Error ? error.message : 'Failed to delete bookmark';
+    res.status(500).json({ error: message });
+  }
+});
+
+// ---------- 19. Broker Portfolio Connectors (Groww, Zerodha, Upstox, MS Stocks/Forms) & Outbound App Webhooks ----------
+app.get('/api/integrations/overview', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const uid = req.user!.uid;
+    const email = req.user!.email ?? '';
+    const displayName = typeof req.user!.name === 'string' ? req.user!.name : null;
+    await getOrCreateUser(uid, email, displayName);
+    const [rawHoldings, webhooks] = await Promise.all([
+      getHoldingsForFirebaseUid(uid),
+      getIntegrationsForFirebaseUid(uid),
+    ]);
+    const portfolio = await enrichHoldingsWithLiveMetrics(rawHoldings);
+    res.json({
+      connectors: getServerConnectorStatuses(),
+      ...portfolio,
+      webhooks,
+    });
+  } catch (error: unknown) {
+    console.error('Failed to load broker & app integrations:', error);
+    const message = error instanceof Error ? error.message : 'Failed to load integrations';
+    res.status(500).json({ error: message });
+  }
+});
+
+app.post('/api/integrations/holdings/import-csv', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const uid = req.user!.uid;
+    const email = req.user!.email ?? '';
+    const displayName = typeof req.user!.name === 'string' ? req.user!.name : null;
+    const { broker, csvText, replaceSameBroker, autoIngestMissing } = req.body ?? {};
+    const validBroker =
+      broker === 'zerodha' || broker === 'groww' || broker === 'upstox' || broker === 'ms_forms'
+        ? broker
+        : 'manual';
+    if (typeof csvText !== 'string' || !csvText.trim()) {
+      return res.status(400).json({ error: 'csvText is required' });
+    }
+    const parsed = parseBrokerHoldingsCsv(csvText, validBroker);
+    const saved = await upsertHoldingsForFirebaseUid(
+      uid,
+      email,
+      displayName,
+      parsed.items,
+      Boolean(replaceSameBroker)
+    );
+
+    const ingested: string[] = [];
+    if (autoIngestMissing) {
+      const existingSet = new Set(getActiveUniverse().map((u) => u.symbol));
+      for (const item of parsed.items.slice(0, 8)) {
+        if (!existingSet.has(item.symbol)) {
+          try {
+            const added = await addAndIngestCustomSymbol({
+              symbol: item.symbol,
+              yahooSymbol: item.yahooSymbol,
+              companyName: item.companyName,
+              exchange: item.exchange,
+              currency: item.currency,
+              range: '2y',
+            });
+            recomputeSymbolAnalytics(added.meta.symbol);
+            existingSet.add(added.meta.symbol);
+            ingested.push(added.meta.symbol);
+          } catch {
+            // Skip unknown symbols safely
+          }
+        }
+      }
+      if (ingested.length > 0) generateDeterministicAlerts();
+    }
+
+    res.status(201).json({
+      ok: true,
+      importedCount: saved.length,
+      warnings: parsed.warnings,
+      ingestedIntoSlit: ingested,
+    });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Broker CSV import failed';
+    res.status(400).json({ error: message });
+  }
+});
+
+app.post('/api/integrations/holdings/sync-env', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const broker = req.body?.broker === 'upstox' ? 'upstox' : 'zerodha';
+    const items = await syncFromConfiguredBrokerEnv(broker);
+    const saved = await upsertHoldingsForFirebaseUid(
+      req.user!.uid,
+      req.user!.email ?? '',
+      typeof req.user!.name === 'string' ? req.user!.name : null,
+      items,
+      true
+    );
+    res.json({ ok: true, broker, syncedCount: saved.length });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Live broker API sync failed';
+    res.status(400).json({ error: message });
+  }
+});
+
+app.post('/api/integrations/holdings/add', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const { broker, symbol, yahooSymbol, companyName, exchange, currency, quantity, avgCost, notes } = req.body ?? {};
+    if (typeof symbol !== 'string' || !symbol.trim() || !Number.isFinite(Number(quantity)) || Number(quantity) <= 0) {
+      return res.status(400).json({ error: 'Valid symbol and positive quantity are required.' });
+    }
+    const cleanSym = symbol.trim().toUpperCase().replace(/\.(NS|BO)$/i, '');
+    const active = getActiveUniverse().find((s) => s.symbol === cleanSym);
+    const exch = String(exchange || active?.exchange || (currency === 'USD' ? 'NASDAQ/NYSE' : 'NSE')).toUpperCase();
+    const curr = String(currency || active?.currency || (exch === 'NASDAQ' || exch === 'NYSE' || exch === 'NASDAQ/NYSE' ? 'USD' : 'INR')).toUpperCase();
+    const ySym =
+      typeof yahooSymbol === 'string' && yahooSymbol.trim()
+        ? yahooSymbol.trim().toUpperCase()
+        : active?.yahooSymbol || (curr === 'INR' ? `${cleanSym}.NS` : cleanSym);
+
+    const validBroker =
+      broker === 'zerodha' || broker === 'groww' || broker === 'upstox' || broker === 'ms_forms'
+        ? broker
+        : 'manual';
+
+    const saved = await upsertHoldingsForFirebaseUid(
+      req.user!.uid,
+      req.user!.email ?? '',
+      typeof req.user!.name === 'string' ? req.user!.name : null,
+      [
+        {
+          broker: validBroker,
+          symbol: cleanSym,
+          yahooSymbol: ySym,
+          companyName: String(companyName || active?.companyName || cleanSym).slice(0, 120),
+          exchange: exch,
+          currency: curr,
+          quantity: Number(quantity),
+          avgCost: Number.isFinite(Number(avgCost)) && Number(avgCost) >= 0 ? Number(avgCost) : 0,
+          assetClass: 'EQUITY',
+          notes: typeof notes === 'string' ? notes.slice(0, 300) : null,
+        },
+      ],
+      false
+    );
+    res.status(201).json({ ok: true, holding: saved[0] });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Failed to save broker holding';
+    res.status(400).json({ error: message });
+  }
+});
+
+app.delete('/api/integrations/holdings/:id', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Invalid holding ID.' });
+    const deleted = await deleteHoldingForFirebaseUid(req.user!.uid, id);
+    if (!deleted) return res.status(404).json({ error: 'Holding not found.' });
+    res.json({ ok: true });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Failed to delete holding';
+    res.status(500).json({ error: message });
+  }
+});
+
+app.post('/api/integrations/ms-stocks/quick-add', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const basket = Array.isArray(req.body?.symbols) && req.body.symbols.length > 0
+      ? req.body.symbols.map((s: any) => String(s).toUpperCase().trim()).slice(0, 6)
+      : ['MSFT', 'GOOGL', 'AAPL', 'NVDA'];
+    const ingested: string[] = [];
+    const errors: string[] = [];
+    const existingSet = new Set(getActiveUniverse().map((u) => u.symbol));
+    for (const sym of basket) {
+      if (existingSet.has(sym)) {
+        ingested.push(sym);
+        continue;
+      }
+      try {
+        const added = await addAndIngestCustomSymbol({
+          symbol: sym,
+          yahooSymbol: sym,
+          exchange: 'NASDAQ',
+          currency: 'USD',
+          range: '2y',
+        });
+        recomputeSymbolAnalytics(added.meta.symbol);
+        ingested.push(added.meta.symbol);
+      } catch (e: any) {
+        errors.push(`${sym}: ${e?.message ?? 'failed'}`);
+      }
+    }
+    if (ingested.length > 0) generateDeterministicAlerts();
+    res.json({ ok: true, symbolsReady: ingested, errors });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Microsoft / Global Tech quick-add failed';
+    res.status(400).json({ error: message });
+  }
+});
+
+app.post('/api/integrations/webhooks', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const { appType, label, endpointUrl, eventScope } = req.body ?? {};
+    if (typeof label !== 'string' || !label.trim() || typeof endpointUrl !== 'string' || !endpointUrl.trim()) {
+      return res.status(400).json({ error: 'label and endpointUrl are required.' });
+    }
+    const parsed = validatePublicHttpUrl(endpointUrl.trim());
+    const validType =
+      appType === 'slack' ||
+      appType === 'discord' ||
+      appType === 'n8n' ||
+      appType === 'msteams' ||
+      appType === 'ms_forms'
+        ? appType
+        : 'webhook';
+    const created = await createIntegrationForFirebaseUid(
+      req.user!.uid,
+      req.user!.email ?? '',
+      typeof req.user!.name === 'string' ? req.user!.name : null,
+      {
+        appType: validType,
+        label: label.trim(),
+        endpointUrl: parsed.toString(),
+        eventScope: typeof eventScope === 'string' ? eventScope : 'alerts_and_summary',
+      }
+    );
+    res.status(201).json({ integration: created });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Failed to create webhook integration';
+    res.status(400).json({ error: message });
+  }
+});
+
+app.delete('/api/integrations/webhooks/:id', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Invalid webhook ID.' });
+    const deleted = await deleteIntegrationForFirebaseUid(req.user!.uid, id);
+    if (!deleted) return res.status(404).json({ error: 'Webhook not found.' });
+    res.json({ ok: true });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Failed to delete webhook';
+    res.status(500).json({ error: message });
+  }
+});
+
+app.post('/api/integrations/webhooks/:id/test', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const id = Number(req.params.id);
+    const list = await getIntegrationsForFirebaseUid(req.user!.uid);
+    const hook = list.find((h) => h.id === id);
+    if (!hook) return res.status(404).json({ error: 'Webhook not found.' });
+
+    const topAlerts = getStoredAlerts().slice(0, 3);
+    const result = await dispatchWebhookNotification({
+      appType: hook.appType,
+      endpointUrl: hook.endpointUrl,
+      title: `SLIT Workstation Test Ping (${hook.label})`,
+      summary: `Connected app channel verified by ${req.user!.email ?? 'researcher'}.`,
+      items: topAlerts.map((a) => ({
+        symbol: a.symbol,
+        metric: `${a.metricName} (${a.metricValue} vs ${a.threshold})`,
+        severity: a.severity,
+      })),
+    });
+    if (result.ok) await markIntegrationTriggered(req.user!.uid, hook.id);
+    res.json(result);
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Webhook test failed';
+    res.status(400).json({ error: message });
+  }
+});
+
+app.post('/api/integrations/alerts/broadcast', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const uid = req.user!.uid;
+    const [webhooks, rawHoldings] = await Promise.all([
+      getIntegrationsForFirebaseUid(uid),
+      getHoldingsForFirebaseUid(uid),
+    ]);
+    const activeHooks = webhooks.filter((w) => w.enabled);
+    if (activeHooks.length === 0) {
+      return res.status(400).json({ error: 'No enabled webhook integrations registered.' });
+    }
+    const alerts = getStoredAlerts().slice(0, 6);
+    const summary = `SLIT Liquidity Broadcast: ${alerts.length} active regime/stress alerts · ${rawHoldings.length} tracked broker positions.`;
+    const deliveries: Array<{ id: number; label: string; ok: boolean; statusCode: number }> = [];
+    for (const hook of activeHooks) {
+      try {
+        const resp = await dispatchWebhookNotification({
+          appType: hook.appType,
+          endpointUrl: hook.endpointUrl,
+          title: 'SLIT Quantitative Liquidity & Portfolio Stress Dispatch',
+          summary,
+          items: alerts.map((a) => ({
+            symbol: a.symbol,
+            metric: `${a.metricName}: ${a.explanation}`,
+            severity: a.severity,
+          })),
+        });
+        if (resp.ok) await markIntegrationTriggered(uid, hook.id);
+        deliveries.push({ id: hook.id, label: hook.label, ok: resp.ok, statusCode: resp.statusCode });
+      } catch {
+        deliveries.push({ id: hook.id, label: hook.label, ok: false, statusCode: 0 });
+      }
+    }
+    res.json({ ok: true, deliveries });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Broadcast failed';
+    res.status(500).json({ error: message });
+  }
+});
+
+
 // ---------- Frontend Serving (Vite Dev Middleware or Dist) ----------
 async function startServer() {
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found' });
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, allowedHosts: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
+    const publicDir = path.resolve(process.cwd(), 'public');
     app.use(express.static(distDir));
+    if (fs.existsSync(publicDir)) {
+      app.use(express.static(publicDir));
+    }
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });

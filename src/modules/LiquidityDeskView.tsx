@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { apiGet, scoreColorClass } from '../api';
+import { apiGet, formatMoney, scoreColorClass } from '../api';
 import { ColumnDef, DataTable } from '../components/DataTable';
 import { PlotlyChart } from '../components/PlotlyChart';
 import { TerminalPanel } from '../components/TerminalPanel';
@@ -36,16 +36,17 @@ export const LiquidityDeskView: React.FC<LiquidityDeskViewProps> = ({ onSelectSy
       render: (r) => (
         <div>
           <span className="font-mono font-semibold text-slate-100">{r.symbol}</span>
-          <span className="text-[10px] text-slate-500 ml-1.5">{r.sector}</span>
+          <span className="text-[10px] text-sky-400 ml-1.5">{r.exchange ?? 'NSE'}</span>
+          <span className="text-[10px] text-slate-500 ml-1">· {r.sector}</span>
         </div>
       ),
     },
     {
       key: 'close',
-      label: 'Close (INR)',
+      label: 'Last Price',
       align: 'right',
       sortValue: (r) => r.close,
-      render: (r) => r.close.toFixed(2),
+      render: (r) => formatMoney(r.close, r.currency),
     },
     {
       key: 'liquidityScore',
@@ -132,7 +133,7 @@ export const LiquidityDeskView: React.FC<LiquidityDeskViewProps> = ({ onSelectSy
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-3">
         <div className="xl:col-span-2">
           <TerminalPanel
-            title="NSE Universe Daily Liquidity Matrix"
+            title="Global & NSE Universe Daily Liquidity Matrix"
             subtitle="Click a row to inspect indicator score attribution; click Inspect to open Stock Research"
           >
             <DataTable

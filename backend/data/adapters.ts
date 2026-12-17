@@ -16,29 +16,56 @@ function toIstDate(unixSeconds: number): string {
   return `${y}-${m}-${d}`;
 }
 
+function inferExchangeAndCurrency(yahooSymbol: string, meta?: any): { exchange: string; currency: string } {
+  const y = yahooSymbol.toUpperCase();
+  const rawExch = String(meta?.fullExchangeName || meta?.exchangeName || meta?.exchDisp || meta?.exchange || '').trim();
+  const rawCurr = String(meta?.currency || '').trim().toUpperCase();
+  let exchange = rawExch || (y.endsWith('.NS') || y === '^NSEI' ? 'NSE' : y.endsWith('.BO') ? 'BSE' : 'NASDAQ/NYSE');
+  if (exchange === 'NSI') exchange = 'NSE';
+  if (exchange === 'NMS' || exchange === 'NGM' || exchange === 'NCM') exchange = 'NASDAQ';
+  if (exchange === 'NYQ') exchange = 'NYSE';
+  const currency =
+    rawCurr ||
+    (y.endsWith('.NS') || y.endsWith('.BO') || y === '^NSEI' || y === '^INDIAVIX' ? 'INR' : 'USD');
+  return { exchange, currency };
+}
+
 export function getActiveUniverse(): SecurityMeta[] {
   const rows = db
     .prepare(
       `SELECT symbol, yahoo_symbol as yahooSymbol, company_name as companyName, sector,
-              is_benchmark as isBenchmark, inclusion_reason as inclusionReason
+              exchange, currency, is_benchmark as isBenchmark, inclusion_reason as inclusionReason
        FROM securities ORDER BY is_benchmark DESC, symbol ASC`
     )
     .all() as any[];
-  if (rows.length === 0) return NSE_RESEARCH_UNIVERSE;
-  return rows.map((r) => ({ ...r, isBenchmark: Boolean(r.isBenchmark) }));
+  if (rows.length === 0) return NSE_RESEARCH_UNIVERSE.map((s) => ({ ...s, exchange: 'NSE', currency: 'INR' }));
+  return rows.map((r) => ({
+    ...r,
+    exchange: r.exchange || 'NSE',
+    currency: r.currency || 'INR',
+    isBenchmark: Boolean(r.isBenchmark),
+  }));
 }
 
 export function upsertSecurityMeta(sec: SecurityMeta): void {
+  const inferred = inferExchangeAndCurrency(sec.yahooSymbol);
   db.prepare(`
-    INSERT INTO securities (symbol, yahoo_symbol, company_name, sector, is_benchmark, inclusion_reason)
-    VALUES (@symbol, @yahooSymbol, @companyName, @sector, @isBenchmark, @inclusionReason)
+    INSERT INTO securities (symbol, yahoo_symbol, company_name, sector, exchange, currency, is_benchmark, inclusion_reason)
+    VALUES (@symbol, @yahooSymbol, @companyName, @sector, @exchange, @currency, @isBenchmark, @inclusionReason)
     ON CONFLICT(symbol) DO UPDATE SET
       yahoo_symbol = excluded.yahoo_symbol,
       company_name = excluded.company_name,
       sector = excluded.sector,
+      exchange = excluded.exchange,
+      currency = excluded.currency,
       is_benchmark = excluded.is_benchmark,
       inclusion_reason = excluded.inclusion_reason
-  `).run({ ...sec, isBenchmark: sec.isBenchmark ? 1 : 0 });
+  `).run({
+    ...sec,
+    exchange: sec.exchange || inferred.exchange,
+    currency: sec.currency || inferred.currency,
+    isBenchmark: sec.isBenchmark ? 1 : 0,
+  });
 }
 
 export function removeCustomSecurity(symbol: string): void {
@@ -53,7 +80,10 @@ export function removeCustomSecurity(symbol: string): void {
   db.prepare(`DELETE FROM alerts WHERE symbol = ?`).run(sym);
 }
 
-export async function searchYahooNseEquities(query: string): Promise<
+export async function searchYahooEquitiesGlobalAndIndia(
+  query: string,
+  marketScope: 'all' | 'india' | 'global' = 'all'
+): Promise<
   Array<{
     symbol: string;
     yahooSymbol: string;
@@ -61,12 +91,13 @@ export async function searchYahooNseEquities(query: string): Promise<
     sector: string;
     industry: string;
     exchange: string;
+    currency: string;
     alreadyInUniverse: boolean;
   }>
 > {
   const q = query.trim();
   if (!q) return [];
-  const url = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(q)}&quotesCount=12&newsCount=0`;
+  const url = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(q)}&quotesCount=16&newsCount=0`;
   const res = await fetch(url, {
     headers: {
       'User-Agent': 'Mozilla/5.0 (compatible; SLIT-Research-Workstation/1.0)',
@@ -78,51 +109,90 @@ export async function searchYahooNseEquities(query: string): Promise<
   const quotes: any[] = json?.quotes ?? [];
   const existing = new Set(getActiveUniverse().map((s) => s.symbol));
 
-  const nseQuotes = quotes
-    .filter(
-      (item) =>
-        item.symbol &&
-        (item.exchange === 'NSI' ||
-          item.exchDisp === 'NSE' ||
-          String(item.symbol).endsWith('.NS') ||
-          String(item.symbol) === '^NSEI' ||
-          String(item.symbol) === '^INDIAVIX')
-    )
+  const validTypes = new Set(['EQUITY', 'ETF', 'INDEX']);
+  const mapped = quotes
+    .filter((item) => {
+      if (!item?.symbol) return false;
+      if (item.quoteType && !validTypes.has(String(item.quoteType).toUpperCase())) return false;
+      const ySym = String(item.symbol).toUpperCase();
+      const isIndia =
+        item.exchange === 'NSI' ||
+        item.exchange === 'BSE' ||
+        item.exchDisp === 'NSE' ||
+        item.exchDisp === 'BSE' ||
+        ySym.endsWith('.NS') ||
+        ySym.endsWith('.BO') ||
+        ySym === '^NSEI' ||
+        ySym === '^INDIAVIX';
+      if (marketScope === 'india') return isIndia;
+      if (marketScope === 'global') return !isIndia;
+      return true;
+    })
     .map((item) => {
       const ySym = String(item.symbol).toUpperCase();
-      const cleanSym = ySym.endsWith('.NS') ? ySym.slice(0, -3) : ySym;
+      const isNse = ySym.endsWith('.NS');
+      const cleanSym = isNse ? ySym.slice(0, -3) : ySym;
+      const inferred = inferExchangeAndCurrency(ySym, item);
       return {
         symbol: cleanSym,
         yahooSymbol: ySym,
         companyName: String(item.longname || item.shortname || cleanSym),
-        sector: String(item.sectorDisp || item.sector || 'NSE Equity'),
+        sector: String(item.sectorDisp || item.sector || (inferred.currency === 'INR' ? 'Indian Equity' : 'Global Equity')),
         industry: String(item.industryDisp || item.industry || ''),
-        exchange: String(item.exchDisp || item.exchange || 'NSE'),
+        exchange: inferred.exchange,
+        currency: inferred.currency,
         alreadyInUniverse: existing.has(cleanSym),
       };
     });
 
-  // Also offer direct .NS candidate if user typed an exact ticker not returned by search
-  const rawUpper = q.toUpperCase().replace(/[^A-Z0-9&-]/g, '');
-  if (rawUpper.length >= 2 && !nseQuotes.some((n) => n.symbol === rawUpper)) {
-    nseQuotes.push({
-      symbol: rawUpper,
-      yahooSymbol: `${rawUpper}.NS`,
-      companyName: `${rawUpper} (Direct NSE Ticker Lookup)`,
-      sector: 'NSE Equity',
-      industry: '',
-      exchange: 'NSE',
-      alreadyInUniverse: existing.has(rawUpper),
-    });
+  // Prioritize NSE/BSE and major US exchanges (NASDAQ/NYSE) while preserving order
+  const deduped = mapped.filter(
+    (m, idx, arr) => arr.findIndex((x) => x.yahooSymbol === m.yahooSymbol) === idx
+  );
+
+  // Also offer direct .NS and direct US ticker fallback if user typed an exact code not listed
+  const rawUpper = q.toUpperCase().replace(/[^A-Z0-9^.&-]/g, '');
+  if (rawUpper.length >= 2 && !rawUpper.includes(' ')) {
+    if (marketScope !== 'global' && !rawUpper.includes('.') && !deduped.some((n) => n.yahooSymbol === `${rawUpper}.NS`)) {
+      deduped.push({
+        symbol: rawUpper,
+        yahooSymbol: `${rawUpper}.NS`,
+        companyName: `${rawUpper} (Direct NSE .NS Lookup)`,
+        sector: 'NSE Equity',
+        industry: '',
+        exchange: 'NSE',
+        currency: 'INR',
+        alreadyInUniverse: existing.has(rawUpper),
+      });
+    }
+    if (marketScope !== 'india' && !deduped.some((n) => n.yahooSymbol === rawUpper)) {
+      deduped.push({
+        symbol: rawUpper,
+        yahooSymbol: rawUpper,
+        companyName: `${rawUpper} (Direct Global Ticker Lookup)`,
+        sector: 'Global Equity',
+        industry: '',
+        exchange: 'NASDAQ/NYSE',
+        currency: 'USD',
+        alreadyInUniverse: existing.has(rawUpper),
+      });
+    }
   }
 
-  return nseQuotes;
+  return deduped;
 }
+
+export const searchYahooNseEquities = searchYahooEquitiesGlobalAndIndia;
 
 export async function fetchYahooDailyHistory(
   sec: SecurityMeta,
   range: '1y' | '2y' | '5y' = '2y'
-): Promise<{ rows: OHLCVRecord[]; detectedName?: string; detectedExchange?: string }> {
+): Promise<{
+  rows: OHLCVRecord[];
+  detectedName?: string;
+  detectedExchange?: string;
+  detectedCurrency?: string;
+}> {
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sec.yahooSymbol)}?range=${range}&interval=1d&includeAdjustedClose=true`;
   let lastErr: Error | null = null;
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -143,6 +213,7 @@ export async function fetchYahooDailyHistory(
       }
 
       const meta = result.meta ?? {};
+      const inferred = inferExchangeAndCurrency(sec.yahooSymbol, meta);
       const timestamps: number[] = result.timestamp;
       const quote = result.indicators?.quote?.[0] ?? {};
       const adjcloseArr: number[] = result.indicators?.adjclose?.[0]?.adjclose ?? [];
@@ -192,7 +263,7 @@ export async function fetchYahooDailyHistory(
           numTrades: null,
           deliveryQty: null,
           deliveryPct: null,
-          source: 'Yahoo Finance NSE (.NS) EOD OHLCV',
+          source: `Yahoo Finance (${inferred.exchange}) EOD OHLCV`,
         });
       }
 
@@ -200,7 +271,8 @@ export async function fetchYahooDailyHistory(
       return {
         rows,
         detectedName: meta.longName || meta.shortName,
-        detectedExchange: meta.fullExchangeName || meta.exchangeName,
+        detectedExchange: inferred.exchange,
+        detectedCurrency: inferred.currency,
       };
     } catch (err: any) {
       lastErr = err;
@@ -208,6 +280,152 @@ export async function fetchYahooDailyHistory(
     }
   }
   throw lastErr ?? new Error(`Failed to fetch ${sec.yahooSymbol}`);
+}
+
+// ---------- Live Intraday Real-Time Quote & 5m Bars (15s TTL Cache, Zero Mock Data) ----------
+export interface LiveQuoteSnapshot {
+  symbol: string;
+  yahooSymbol: string;
+  exchange: string;
+  currency: string;
+  marketState: string;
+  regularMarketPrice: number;
+  previousClose: number;
+  change: number;
+  changePct: number;
+  dayHigh: number | null;
+  dayLow: number | null;
+  dayVolume: number | null;
+  lastTradeTimeIso: string | null;
+  fetchedAtIso: string;
+  intradayBars: Array<{
+    timeIso: string;
+    timeLabel: string;
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+    volume: number;
+  }>;
+}
+
+const liveQuoteCache = new Map<string, { expiresAt: number; data: LiveQuoteSnapshot }>();
+
+export async function fetchLiveQuoteAndIntraday(
+  symbolOrYahoo: string,
+  explicitYahooSymbol?: string,
+  interval: '1m' | '5m' | '15m' = '5m'
+): Promise<LiveQuoteSnapshot> {
+  const upper = symbolOrYahoo.trim().toUpperCase();
+  const activeMatch = getActiveUniverse().find(
+    (s) => s.symbol === upper || s.yahooSymbol === upper
+  );
+  const symbol = activeMatch?.symbol ?? (upper.endsWith('.NS') ? upper.slice(0, -3) : upper);
+  const yahooSymbol =
+    explicitYahooSymbol?.trim().toUpperCase() ||
+    activeMatch?.yahooSymbol ||
+    upper;
+
+  const cacheKey = `${yahooSymbol}:${interval}`;
+  const cached = liveQuoteCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data;
+  }
+
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(yahooSymbol)}?range=1d&interval=${interval}&includePrePost=false`;
+  const res = await fetch(url, {
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (compatible; SLIT-Research-Workstation/1.0)',
+      Accept: 'application/json',
+    },
+  });
+  if (!res.ok) {
+    throw new Error(`Live quote HTTP ${res.status} for ${yahooSymbol}`);
+  }
+  const json: any = await res.json();
+  const result = json?.chart?.result?.[0];
+  if (!result) {
+    throw new Error(`No live chart payload for ${yahooSymbol}`);
+  }
+
+  const meta = result.meta ?? {};
+  const inferred = inferExchangeAndCurrency(yahooSymbol, meta);
+  const timestamps: number[] = Array.isArray(result.timestamp) ? result.timestamp : [];
+  const quote = result.indicators?.quote?.[0] ?? {};
+  const intradayBars: LiveQuoteSnapshot['intradayBars'] = [];
+  const tz = String(meta.exchangeTimezoneName || (inferred.currency === 'INR' ? 'Asia/Kolkata' : 'America/New_York'));
+
+  for (let i = 0; i < timestamps.length; i++) {
+    const c = quote.close?.[i];
+    const o = quote.open?.[i] ?? c;
+    const h = quote.high?.[i] ?? c;
+    const l = quote.low?.[i] ?? c;
+    const v = quote.volume?.[i] ?? 0;
+    if (c == null || !Number.isFinite(c) || c <= 0) continue;
+    const dt = new Date(timestamps[i] * 1000);
+    const label = new Intl.DateTimeFormat('en-GB', {
+      timeZone: tz,
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(dt);
+    intradayBars.push({
+      timeIso: dt.toISOString(),
+      timeLabel: label,
+      open: Number(Number(o).toFixed(4)),
+      high: Number(Number(h).toFixed(4)),
+      low: Number(Number(l).toFixed(4)),
+      close: Number(Number(c).toFixed(4)),
+      volume: Number.isFinite(v) ? Number(v) : 0,
+    });
+  }
+
+  const lastBar = intradayBars[intradayBars.length - 1];
+  const price = Number(meta.regularMarketPrice ?? lastBar?.close ?? 0);
+  const prevClose = Number(meta.chartPreviousClose ?? meta.previousClose ?? price);
+  const change = price - prevClose;
+  const changePct = prevClose > 0 ? (change / prevClose) * 100 : 0;
+
+  const snap: LiveQuoteSnapshot = {
+    symbol,
+    yahooSymbol,
+    exchange: inferred.exchange,
+    currency: inferred.currency,
+    marketState: String(meta.marketState || (intradayBars.length > 0 ? 'LIVE_CHART' : 'CLOSED')),
+    regularMarketPrice: Number(price.toFixed(4)),
+    previousClose: Number(prevClose.toFixed(4)),
+    change: Number(change.toFixed(4)),
+    changePct: Number(changePct.toFixed(4)),
+    dayHigh: meta.regularMarketDayHigh != null ? Number(Number(meta.regularMarketDayHigh).toFixed(4)) : null,
+    dayLow: meta.regularMarketDayLow != null ? Number(Number(meta.regularMarketDayLow).toFixed(4)) : null,
+    dayVolume: meta.regularMarketVolume != null ? Number(meta.regularMarketVolume) : null,
+    lastTradeTimeIso: meta.regularMarketTime
+      ? new Date(Number(meta.regularMarketTime) * 1000).toISOString()
+      : lastBar?.timeIso ?? null,
+    fetchedAtIso: new Date().toISOString(),
+    intradayBars,
+  };
+
+  liveQuoteCache.set(cacheKey, { expiresAt: Date.now() + 15_000, data: snap });
+  return snap;
+}
+
+export async function fetchLiveBatchQuotes(symbols: string[]): Promise<Record<string, LiveQuoteSnapshot>> {
+  const activeMap = new Map(getActiveUniverse().map((u) => [u.symbol, u]));
+  const targets = symbols.slice(0, 20);
+  const settled = await Promise.allSettled(
+    targets.map((sym) => {
+      const meta = activeMap.get(sym.toUpperCase());
+      return fetchLiveQuoteAndIntraday(meta?.symbol ?? sym, meta?.yahooSymbol, '5m');
+    })
+  );
+  const out: Record<string, LiveQuoteSnapshot> = {};
+  settled.forEach((res) => {
+    if (res.status === 'fulfilled') {
+      out[res.value.symbol] = res.value;
+    }
+  });
+  return out;
 }
 
 export function seedSecuritiesMetadata(): void {
@@ -265,31 +483,86 @@ export async function addAndIngestCustomSymbol(params: {
   yahooSymbol?: string;
   companyName?: string;
   sector?: string;
+  exchange?: string;
+  currency?: string;
   range?: '1y' | '2y' | '5y';
   inclusionReason?: string;
 }): Promise<{ meta: SecurityMeta; recordsInserted: number }> {
-  const cleanSym = params.symbol.trim().toUpperCase().replace(/\.NS$/i, '');
-  const yahooSym =
-    params.yahooSymbol?.trim().toUpperCase() ||
-    (cleanSym.startsWith('^') ? cleanSym : `${cleanSym}.NS`);
+  const rawInput = params.symbol.trim().toUpperCase();
+  let yahooSym = params.yahooSymbol?.trim().toUpperCase();
+  let cleanSym = rawInput.endsWith('.NS') ? rawInput.slice(0, -3) : rawInput;
+  let inferredSector = params.sector?.trim();
+  let inferredName = params.companyName?.trim();
+  let inferredExchange = params.exchange?.trim();
+  let inferredCurrency = params.currency?.trim();
+
+  // Smart global + India resolution if no explicit yahooSymbol was passed
+  if (!yahooSym) {
+    if (rawInput.includes('.') || rawInput.startsWith('^')) {
+      yahooSym = rawInput;
+    } else {
+      try {
+        const searchMatches = await searchYahooEquitiesGlobalAndIndia(rawInput, 'all');
+        const exactNonFallback = searchMatches.find(
+          (m) =>
+            !m.companyName.includes('Direct ') &&
+            (m.symbol === cleanSym || m.yahooSymbol === rawInput || m.yahooSymbol === `${cleanSym}.NS`)
+        );
+        const topPick = exactNonFallback ?? searchMatches.find((m) => !m.companyName.includes('Direct '));
+        if (topPick) {
+          cleanSym = topPick.symbol;
+          yahooSym = topPick.yahooSymbol;
+          inferredName = inferredName || topPick.companyName;
+          inferredSector = inferredSector || topPick.sector;
+          inferredExchange = inferredExchange || topPick.exchange;
+          inferredCurrency = inferredCurrency || topPick.currency;
+        }
+      } catch {
+        // Ignore search lookup errors and fall back to direct probe
+      }
+      if (!yahooSym) {
+        yahooSym = `${cleanSym}.NS`;
+      }
+    }
+  }
 
   const candidateMeta: SecurityMeta = {
     symbol: cleanSym,
     yahooSymbol: yahooSym,
-    companyName: params.companyName?.trim() || `${cleanSym} (Custom NSE Security)`,
-    sector: params.sector?.trim() || 'NSE Equity',
-    isBenchmark: cleanSym === '^NSEI',
-    inclusionReason: params.inclusionReason || 'Researcher-added NSE security',
+    companyName: inferredName || `${cleanSym}`,
+    sector: inferredSector || (yahooSym.endsWith('.NS') || yahooSym.endsWith('.BO') ? 'Indian Equity' : 'Global Equity'),
+    exchange: inferredExchange || inferExchangeAndCurrency(yahooSym).exchange,
+    currency: inferredCurrency || inferExchangeAndCurrency(yahooSym).currency,
+    isBenchmark: cleanSym === '^NSEI' || cleanSym === '^GSPC' || cleanSym === '^IXIC',
+    inclusionReason: params.inclusionReason || 'Researcher-added equity security',
   };
 
-  const fetched = await fetchYahooDailyHistory(candidateMeta, params.range ?? '2y');
-  if (fetched.rows.length === 0) {
-    throw new Error(`No daily OHLCV records returned for ${yahooSym}. Check ticker symbol.`);
+  let fetched: Awaited<ReturnType<typeof fetchYahooDailyHistory>>;
+  try {
+    fetched = await fetchYahooDailyHistory(candidateMeta, params.range ?? '2y');
+  } catch (err) {
+    // If `.NS` probe failed and user did not provide an explicit suffix, try raw global ticker (e.g. MSFT, GOOGL)
+    if (!params.yahooSymbol && yahooSym.endsWith('.NS')) {
+      candidateMeta.yahooSymbol = cleanSym;
+      const gInfo = inferExchangeAndCurrency(cleanSym);
+      candidateMeta.exchange = gInfo.exchange;
+      candidateMeta.currency = gInfo.currency;
+      candidateMeta.sector = params.sector?.trim() || 'Global Equity';
+      fetched = await fetchYahooDailyHistory(candidateMeta, params.range ?? '2y');
+    } else {
+      throw err;
+    }
   }
 
-  if (fetched.detectedName && candidateMeta.companyName.includes('Custom NSE')) {
+  if (fetched.rows.length === 0) {
+    throw new Error(`No daily OHLCV records returned for ${candidateMeta.yahooSymbol}. Check ticker symbol.`);
+  }
+
+  if (fetched.detectedName && (candidateMeta.companyName === cleanSym || candidateMeta.companyName.includes('Direct '))) {
     candidateMeta.companyName = fetched.detectedName;
   }
+  if (fetched.detectedExchange) candidateMeta.exchange = fetched.detectedExchange;
+  if (fetched.detectedCurrency) candidateMeta.currency = fetched.detectedCurrency;
 
   upsertSecurityMeta(candidateMeta);
   upsertObservationsBatch(fetched.rows);
@@ -299,7 +572,7 @@ export async function addAndIngestCustomSymbol(params: {
     VALUES (?, ?, ?, ?, 'success', 1, ?, '[]', NULL)
   `).run(
     `add_${cleanSym}_${Date.now()}`,
-    `Custom NSE Ingestion (${yahooSym})`,
+    `Dynamic Equity Ingestion (${candidateMeta.yahooSymbol})`,
     new Date().toISOString(),
     new Date().toISOString(),
     fetched.rows.length
@@ -312,6 +585,8 @@ export function upsertManualObservationRows(params: {
   symbol: string;
   companyName?: string;
   sector?: string;
+  exchange?: string;
+  currency?: string;
   rows: Array<{
     date: string;
     open: number;
@@ -328,11 +603,14 @@ export function upsertManualObservationRows(params: {
   const sym = params.symbol.trim().toUpperCase().replace(/\.NS$/i, '');
   const existing = getActiveUniverse().find((s) => s.symbol === sym);
   if (!existing) {
+    const isUsd = params.currency?.toUpperCase() === 'USD';
     upsertSecurityMeta({
       symbol: sym,
-      yahooSymbol: `${sym}.NS`,
+      yahooSymbol: isUsd ? sym : `${sym}.NS`,
       companyName: params.companyName?.trim() || `${sym} (Manual Entry)`,
       sector: params.sector?.trim() || 'Manual / Custom',
+      exchange: params.exchange?.trim() || (isUsd ? 'NASDAQ/NYSE' : 'NSE'),
+      currency: params.currency?.trim().toUpperCase() || 'INR',
       isBenchmark: false,
       inclusionReason: 'Manually entered / custom research security',
     });
@@ -377,7 +655,12 @@ export function upsertManualObservationRows(params: {
 export async function fetchGoogleNewsRss(query: string): Promise<
   Array<{ title: string; link: string; pubDate: string; source: string }>
 > {
-  const url = `https://news.google.com/rss/search?q=${encodeURIComponent(query + ' NSE India stock')}&hl=en-IN&gl=IN&ceid=IN:en`;
+  const meta = getActiveUniverse().find((s) => s.symbol === query.trim().toUpperCase());
+  const isIndia = !meta || meta.currency === 'INR' || meta.yahooSymbol.endsWith('.NS') || meta.yahooSymbol.endsWith('.BO');
+  const qStr = isIndia ? `${meta?.companyName || query} NSE India stock` : `${meta?.companyName || query} stock market`;
+  const url = isIndia
+    ? `https://news.google.com/rss/search?q=${encodeURIComponent(qStr)}&hl=en-IN&gl=IN&ceid=IN:en`
+    : `https://news.google.com/rss/search?q=${encodeURIComponent(qStr)}&hl=en-US&gl=US&ceid=US:en`;
   const res = await fetch(url, {
     headers: { 'User-Agent': 'Mozilla/5.0 (compatible; SLIT-Research-Workstation/1.0)' },
   });
@@ -395,19 +678,14 @@ export async function fetchGoogleNewsRss(query: string): Promise<
       title: extract('title'),
       link: extract('link'),
       pubDate: extract('pubDate'),
-      source: extract('source') || 'Google News IN',
+      source: extract('source') || (isIndia ? 'Google News IN' : 'Google News Global'),
     });
     if (items.length >= 10) break;
   }
   return items;
 }
 
-export async function scrapePermittedWebUrl(rawUrl: string): Promise<{
-  url: string;
-  contentType: string;
-  excerptText: string;
-  csvDetected: boolean;
-}> {
+export function validatePublicHttpUrl(rawUrl: string): URL {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
@@ -417,16 +695,34 @@ export async function scrapePermittedWebUrl(rawUrl: string): Promise<{
   if (!['http:', 'https:'].includes(parsed.protocol)) {
     throw new Error('Only HTTP/HTTPS URLs are permitted.');
   }
-  const host = parsed.hostname.toLowerCase();
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (
     host === 'localhost' ||
+    host === '::1' ||
+    host.startsWith('fc') ||
+    host.startsWith('fd') ||
+    host.startsWith('fe80') ||
     host.startsWith('127.') ||
     host.startsWith('10.') ||
     host.startsWith('192.168.') ||
-    host === '169.254.169.254'
+    /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+    host === '169.254.169.254' ||
+    host === '0.0.0.0' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal')
   ) {
     throw new Error('Private/local network URLs are blocked.');
   }
+  return parsed;
+}
+
+export async function scrapePermittedWebUrl(rawUrl: string): Promise<{
+  url: string;
+  contentType: string;
+  excerptText: string;
+  csvDetected: boolean;
+}> {
+  const parsed = validatePublicHttpUrl(rawUrl);
 
   const res = await fetch(parsed.toString(), {
     headers: { 'User-Agent': 'Mozilla/5.0 (compatible; SLIT-Research-Workstation/1.0)' },

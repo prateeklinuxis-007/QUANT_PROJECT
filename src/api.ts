@@ -64,6 +64,26 @@ export function scoreColorClass(score: number): string {
   return 'text-emerald-400';
 }
 
+export function currencySymbol(currency?: string | null): string {
+  const c = (currency || 'INR').toUpperCase();
+  if (c === 'USD') return '$';
+  if (c === 'EUR') return '€';
+  if (c === 'GBP') return '£';
+  if (c === 'JPY') return '¥';
+  return '₹';
+}
+
+export function formatMoney(val: number | null | undefined, currency?: string | null, decimals = 2): string {
+  if (val == null || !Number.isFinite(val)) return '—';
+  const sym = currencySymbol(currency);
+  const abs = Math.abs(val);
+  const formatted = abs.toLocaleString(undefined, {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  });
+  return `${val < 0 ? '-' : ''}${sym}${formatted}`;
+}
+
 export function downloadCsv(filename: string, rows: Record<string, any>[]): void {
   if (rows.length === 0) return;
   const headers = Object.keys(rows[0]);
@@ -87,3 +107,4 @@ export function downloadCsv(filename: string, rows: Record<string, any>[]): void
   a.click();
   URL.revokeObjectURL(url);
 }
+

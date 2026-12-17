@@ -1,76 +1,184 @@
-import { RefreshCw } from 'lucide-react';
+import { RefreshCw, Sparkles } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
-import { apiGet, apiPost } from '../api';
+import { apiGet, apiPost, currencySymbol, formatMoney } from '../api';
 import { PlotlyChart } from '../components/PlotlyChart';
 import { TerminalPanel } from '../components/TerminalPanel';
 
 interface StochasticLabViewProps {
   symbol: string;
-  universe?: Array<{ symbol: string; companyName: string; isBenchmark: boolean }>;
+  universe?: Array<{ symbol: string; companyName: string; currency?: string; isBenchmark: boolean }>;
   onSelectSymbol?: (sym: string) => void;
 }
+
+const MetricCard: React.FC<{ label: string; value: string; accent?: string }> = ({
+  label,
+  value,
+  accent = 'text-slate-100',
+}) => (
+  <div className="bg-[#080c12] border border-[#162231] px-2.5 py-1.5 font-mono">
+    <div className="text-[9px] text-slate-500 uppercase">{label}</div>
+    <div className={`text-xs font-semibold mt-0.5 ${accent}`}>{value}</div>
+  </div>
+);
+
+const DistributionMetricsStrip: React.FC<{ metrics: any; currency: string; title?: string }> = ({
+  metrics,
+  currency,
+  title = 'TERMINAL DISTRIBUTION PRECISION METRICS',
+}) => {
+  if (!metrics) return null;
+  return (
+    <div className="bg-[#080c12] border border-[#162231] p-2.5 space-y-2 font-mono">
+      <div className="flex flex-wrap items-center justify-between border-b border-[#162231] pb-1 text-[10px]">
+        <span className="text-teal-300 font-semibold uppercase">{title}</span>
+        <span className="text-slate-500">N = {metrics.nPaths} simulated paths · Spot S₀ = {formatMoney(metrics.s0, currency)}</span>
+      </div>
+      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-1.5">
+        <MetricCard label="Mean Terminal" value={formatMoney(metrics.meanPrice, currency)} accent="text-amber-300" />
+        <MetricCard label="Median (P50)" value={formatMoney(metrics.medianPrice, currency)} accent="text-teal-300" />
+        <MetricCard label="Std Dev (S_T)" value={formatMoney(metrics.stdPrice, currency)} />
+        <MetricCard label="P5 / P95 Bounds" value={`${formatMoney(metrics.p5Price, currency, 1)} / ${formatMoney(metrics.p95Price, currency, 1)}`} accent="text-sky-300" />
+        <MetricCard label="95% VaR / CVaR" value={`${metrics.var95Pct}% / ${metrics.cvar95Pct}%`} accent="text-red-400" />
+        <MetricCard label="99% VaR / CVaR" value={`${metrics.var99Pct}% / ${metrics.cvar99Pct}%`} accent="text-red-500" />
+        <MetricCard label="P(S_T > S₀)" value={`${metrics.probAboveSpotPct}%`} accent="text-emerald-400" />
+        <MetricCard label="Skew / Ex.Kurt" value={`${metrics.skewness} / ${metrics.excessKurtosis}`} accent="text-amber-300" />
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full text-[10px] border-collapse">
+          <thead>
+            <tr className="text-slate-500 border-b border-[#162231] text-right">
+              <th className="text-left py-1">Quantile</th>
+              <th>Min</th>
+              <th>P5</th>
+              <th>P10</th>
+              <th>P25</th>
+              <th>P50</th>
+              <th>P75</th>
+              <th>P90</th>
+              <th>P95</th>
+              <th>Max</th>
+              <th>P(&ge;+10%)</th>
+              <th>P(&le;-10%)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr className="text-right text-slate-200">
+              <td className="text-left py-1 text-slate-400">Terminal ({currency})</td>
+              <td className="text-red-400">{formatMoney(metrics.minPrice, currency)}</td>
+              <td className="text-red-300">{formatMoney(metrics.p5Price, currency)}</td>
+              <td>{formatMoney(metrics.p10Price, currency)}</td>
+              <td>{formatMoney(metrics.p25Price, currency)}</td>
+              <td className="text-teal-300 font-bold">{formatMoney(metrics.medianPrice, currency)}</td>
+              <td>{formatMoney(metrics.p75Price, currency)}</td>
+              <td>{formatMoney(metrics.p90Price, currency)}</td>
+              <td className="text-emerald-300">{formatMoney(metrics.p95Price, currency)}</td>
+              <td className="text-emerald-400">{formatMoney(metrics.maxPrice, currency)}</td>
+              <td className="text-emerald-400">{metrics.probGain10Pct}%</td>
+              <td className="text-red-400">{metrics.probLoss10Pct}%</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+};
 
 export const StochasticLabView: React.FC<StochasticLabViewProps> = ({
   symbol,
   universe = [],
   onSelectSymbol,
 }) => {
-  const [tab, setTab] = useState<'gbm' | 'ito' | 'empirical' | 'sde' | 'bm'>('gbm');
+  const [tab, setTab] = useState<'gbm' | 'jump' | 'heston' | 'ito' | 'empirical' | 'sde' | 'bm'>('gbm');
 
-  // Calibrated real stock context
   const [stockSnap, setStockSnap] = useState<any>(null);
   const [empData, setEmpData] = useState<any>(null);
+  const [ouCal, setOuCal] = useState<any>(null);
 
-  // Brownian motion params
-  const [bmParams, setBmParams] = useState({ nPaths: 25, nSteps: 100, horizonYears: 1, seed: 42 });
+  const [bmParams, setBmParams] = useState({ nPaths: 30, nSteps: 120, horizonYears: 1, seed: 42 });
   const [bmData, setBmData] = useState<any>(null);
 
-  // General SDE params (auto-calibrated to stock liquidity score or close price)
-  const [sdePreset, setSdePreset] = useState<'liquidity_ou' | 'price_gbm' | 'custom'>('liquidity_ou');
+  const [sdePreset, setSdePreset] = useState<'liquidity_ou' | 'vol_ou' | 'price_gbm' | 'custom'>('liquidity_ou');
   const [sdeParams, setSdeParams] = useState({
     sdeType: 'ornstein_uhlenbeck' as 'arithmetic' | 'ornstein_uhlenbeck' | 'cir' | 'gbm',
     x0: 35,
     driftParam: 4.5,
     diffusionParam: 14.0,
     meanReversionLevel: 35,
-    nPaths: 25,
+    nPaths: 80,
     nSteps: 126,
     horizonYears: 0.5,
     seed: 101,
   });
   const [sdeData, setSdeData] = useState<any>(null);
 
-  // GBM & Ito params (auto-calibrated to active NSE stock!)
   const [gbmParams, setGbmParams] = useState({
     s0: 1500,
     mu: 0.12,
     sigma: 0.24,
     horizonDays: 126,
-    nPaths: 250,
+    nPaths: 300,
     seed: 77,
   });
   const [gbmData, setGbmData] = useState<any>(null);
 
-  const calibrateToSymbol = (stk: any, emp: any) => {
+  const [jumpParams, setJumpParams] = useState({
+    s0: 1500,
+    mu: 0.12,
+    sigma: 0.20,
+    jumpIntensityLambda: 4.5,
+    jumpMeanLog: -0.035,
+    jumpStdLog: 0.055,
+    horizonDays: 126,
+    nPaths: 300,
+    seed: 88,
+  });
+  const [jumpData, setJumpData] = useState<any>(null);
+
+  const [hestonParams, setHestonParams] = useState({
+    s0: 1500,
+    mu: 0.12,
+    v0: 0.06,
+    theta: 0.055,
+    kappa: 3.5,
+    xi: 0.35,
+    rho: -0.6,
+    horizonDays: 126,
+    nPaths: 250,
+    seed: 99,
+  });
+  const [hestonData, setHestonData] = useState<any>(null);
+
+  const currency = stockSnap?.meta?.currency || universe.find((u) => u.symbol === symbol)?.currency || 'INR';
+  const cSym = currencySymbol(currency);
+
+  const calibrateToSymbol = (stk: any, emp: any, ou: any) => {
     const latestInd = stk?.indicators?.[stk.indicators.length - 1];
     const latestClose = latestInd?.close ?? 1000;
-    const empMu = emp?.muAnnual ?? 0.10;
-    const empSig = emp?.sigmaAnnual ?? latestInd?.realisedVol20 ?? 0.24;
-    setGbmParams((prev) => ({
+    const empMu = emp?.muAnnual ?? 0.1;
+    const empSig = Math.max(0.05, Math.min(1.0, emp?.sigmaAnnual ?? latestInd?.realisedVol20 ?? 0.24));
+    const s0Fixed = Number(latestClose.toFixed(2));
+    const muFixed = Number(Math.max(-0.5, Math.min(0.8, empMu)).toFixed(4));
+    const sigFixed = Number(empSig.toFixed(4));
+
+    setGbmParams((prev) => ({ ...prev, s0: s0Fixed, mu: muFixed, sigma: sigFixed }));
+    setJumpParams((prev) => ({ ...prev, s0: s0Fixed, mu: muFixed, sigma: Number((sigFixed * 0.85).toFixed(4)) }));
+    setHestonParams((prev) => ({
       ...prev,
-      s0: Number(latestClose.toFixed(2)),
-      mu: Number(Math.max(-0.5, Math.min(0.8, empMu)).toFixed(4)),
-      sigma: Number(Math.max(0.05, Math.min(1.0, empSig)).toFixed(4)),
+      s0: s0Fixed,
+      mu: muFixed,
+      v0: Number((sigFixed * sigFixed).toFixed(4)),
+      theta: Number((sigFixed * sigFixed).toFixed(4)),
     }));
+
     const curLiq = latestInd?.liquidityScore ?? 32;
     setSdePreset('liquidity_ou');
     setSdeParams((prev) => ({
       ...prev,
       sdeType: 'ornstein_uhlenbeck',
-      x0: Number(curLiq.toFixed(1)),
-      meanReversionLevel: 32,
-      driftParam: 4.5,
-      diffusionParam: 14.0,
+      x0: Number((ou?.latestValue ?? curLiq).toFixed(2)),
+      meanReversionLevel: Number((ou?.theta ?? 32).toFixed(2)),
+      driftParam: Number((ou?.kappa ?? 4.5).toFixed(3)),
+      diffusionParam: Number((ou?.sigma ?? 14.0).toFixed(3)),
     }));
   };
 
@@ -78,10 +186,12 @@ export const StochasticLabView: React.FC<StochasticLabViewProps> = ({
     Promise.all([
       apiGet(`/api/stock/${encodeURIComponent(symbol)}`).catch(() => null),
       apiGet(`/api/stochastic/empirical/${encodeURIComponent(symbol)}`).catch(() => null),
-    ]).then(([stk, emp]) => {
+      apiGet(`/api/stochastic/ou-calibrate/${encodeURIComponent(symbol)}?series=liquidityScore`).catch(() => null),
+    ]).then(([stk, emp, ou]) => {
       setStockSnap(stk);
       setEmpData(emp);
-      calibrateToSymbol(stk, emp);
+      setOuCal(ou);
+      calibrateToSymbol(stk, emp, ou);
     });
   }, [symbol]);
 
@@ -97,26 +207,48 @@ export const StochasticLabView: React.FC<StochasticLabViewProps> = ({
     apiPost('/api/stochastic/gbm', gbmParams).then(setGbmData);
   }, [gbmParams]);
 
-  const applySdePreset = (preset: 'liquidity_ou' | 'price_gbm' | 'custom') => {
+  useEffect(() => {
+    if (tab === 'jump') apiPost('/api/stochastic/jump-diffusion', jumpParams).then(setJumpData);
+  }, [tab, jumpParams]);
+
+  useEffect(() => {
+    if (tab === 'heston') apiPost('/api/stochastic/heston', hestonParams).then(setHestonData);
+  }, [tab, hestonParams]);
+
+  const applySdePreset = async (preset: 'liquidity_ou' | 'vol_ou' | 'price_gbm') => {
     setSdePreset(preset);
     const latestInd = stockSnap?.indicators?.[stockSnap.indicators.length - 1];
     if (preset === 'liquidity_ou') {
+      const cal = await apiGet(`/api/stochastic/ou-calibrate/${encodeURIComponent(symbol)}?series=liquidityScore`).catch(() => null);
+      if (cal) setOuCal(cal);
       setSdeParams((p) => ({
         ...p,
         sdeType: 'ornstein_uhlenbeck',
-        x0: Number((latestInd?.liquidityScore ?? 32).toFixed(1)),
-        meanReversionLevel: 32,
-        driftParam: 4.5,
-        diffusionParam: 14.0,
+        x0: Number((cal?.latestValue ?? latestInd?.liquidityScore ?? 32).toFixed(2)),
+        meanReversionLevel: Number((cal?.theta ?? 32).toFixed(2)),
+        driftParam: Number((cal?.kappa ?? 4.5).toFixed(3)),
+        diffusionParam: Number((cal?.sigma ?? 14.0).toFixed(3)),
         horizonYears: 0.5,
       }));
-    } else if (preset === 'price_gbm') {
+    } else if (preset === 'vol_ou') {
+      const cal = await apiGet(`/api/stochastic/ou-calibrate/${encodeURIComponent(symbol)}?series=realisedVol20`).catch(() => null);
+      if (cal) setOuCal(cal);
+      setSdeParams((p) => ({
+        ...p,
+        sdeType: 'cir',
+        x0: Number((cal?.latestValue ?? ((latestInd?.realisedVol20 ?? 0.24) * 100)).toFixed(2)),
+        meanReversionLevel: Number((cal?.theta ?? 24).toFixed(2)),
+        driftParam: Number((cal?.kappa ?? 4.0).toFixed(3)),
+        diffusionParam: Number((cal?.sigma ?? 8.0).toFixed(3)),
+        horizonYears: 0.5,
+      }));
+    } else {
       setSdeParams((p) => ({
         ...p,
         sdeType: 'gbm',
         x0: Number((latestInd?.close ?? 1000).toFixed(2)),
-        driftParam: Number((empData?.muAnnual ?? 0.12).toFixed(3)),
-        diffusionParam: Number((empData?.sigmaAnnual ?? 0.25).toFixed(3)),
+        driftParam: Number((empData?.muAnnual ?? 0.12).toFixed(4)),
+        diffusionParam: Number((empData?.sigmaAnnual ?? 0.25).toFixed(4)),
         meanReversionLevel: Number((latestInd?.close ?? 1000).toFixed(2)),
         horizonYears: 0.5,
       }));
@@ -126,6 +258,78 @@ export const StochasticLabView: React.FC<StochasticLabViewProps> = ({
   const latestClose = stockSnap?.indicators?.[stockSnap.indicators.length - 1]?.close;
   const garchVolLatest = stockSnap?.garchSummary?.latestCondVol;
 
+  const buildFanTraces = (dayGrid: number[], envelopes: any, paths: number[][], s0: number, var95Price?: number) => {
+    const traces: any[] = [
+      {
+        x: dayGrid,
+        y: envelopes.p95,
+        type: 'scatter',
+        mode: 'lines',
+        line: { width: 0 },
+        showlegend: false,
+        hoverinfo: 'skip',
+      },
+      {
+        x: dayGrid,
+        y: envelopes.p5,
+        type: 'scatter',
+        mode: 'lines',
+        fill: 'tonexty',
+        fillcolor: 'rgba(56, 189, 248, 0.12)',
+        name: 'P5–P95 Band',
+        line: { width: 1, color: 'rgba(239,68,68,0.45)', dash: 'dot' },
+      },
+      {
+        x: dayGrid,
+        y: envelopes.p75,
+        type: 'scatter',
+        mode: 'lines',
+        line: { width: 0 },
+        showlegend: false,
+        hoverinfo: 'skip',
+      },
+      {
+        x: dayGrid,
+        y: envelopes.p25,
+        type: 'scatter',
+        mode: 'lines',
+        fill: 'tonexty',
+        fillcolor: 'rgba(45, 212, 191, 0.18)',
+        name: 'P25–P75 IQR',
+        line: { width: 1, color: 'rgba(45,212,191,0.45)', dash: 'dot' },
+      },
+      ...paths.slice(0, 15).map((p: number[]) => ({
+        x: dayGrid,
+        y: p,
+        type: 'scatter',
+        mode: 'lines',
+        showlegend: false,
+        line: { width: 0.85, color: 'rgba(148,163,184,0.22)' },
+      })),
+      { x: dayGrid, y: envelopes.meanPath, type: 'scatter', mode: 'lines', name: 'Sim Mean', line: { color: '#f59e0b', width: 2 } },
+      { x: dayGrid, y: envelopes.p50, type: 'scatter', mode: 'lines', name: 'P50 Median', line: { color: '#2dd4bf', width: 2.2 } },
+      {
+        x: [dayGrid[0], dayGrid[dayGrid.length - 1]],
+        y: [s0, s0],
+        type: 'scatter',
+        mode: 'lines',
+        name: `Spot S₀ (${formatMoney(s0, currency)})`,
+        line: { color: '#94a3b8', width: 1, dash: 'dash' },
+      },
+    ];
+    if (var95Price != null) {
+      traces.push({
+        x: [dayGrid[0], dayGrid[dayGrid.length - 1]],
+        y: [var95Price, var95Price],
+        type: 'scatter',
+        mode: 'lines',
+        name: `95% VaR (${formatMoney(var95Price, currency)})`,
+        line: { color: '#ef4444', width: 1.2, dash: 'dashdot' },
+      });
+    }
+    return traces;
+  };
+
   return (
     <div className="p-1.5 space-y-1.5 bg-[#04070c]">
       {/* Calibrated Asset Banner + Sub-navigation */}
@@ -133,10 +337,12 @@ export const StochasticLabView: React.FC<StochasticLabViewProps> = ({
         <div className="flex flex-wrap items-center gap-1">
           {[
             { id: 'gbm', label: `GBM (${symbol})` },
-            { id: 'ito', label: "Itô's Lemma" },
-            { id: 'empirical', label: `Empirical ${symbol} vs GBM` },
-            { id: 'sde', label: 'Mean-Reverting & General SDE' },
-            { id: 'bm', label: 'Brownian W_t Diagnostics' },
+            { id: 'jump', label: 'Merton Jump-Diffusion' },
+            { id: 'heston', label: 'Heston Stochastic Vol' },
+            { id: 'ito', label: 'Itô & Quad Variation' },
+            { id: 'empirical', label: `Empirical vs GBM` },
+            { id: 'sde', label: 'OU & General SDE' },
+            { id: 'bm', label: 'Brownian W_t & QV' },
           ].map((t) => (
             <button
               key={t.id}
@@ -163,21 +369,20 @@ export const StochasticLabView: React.FC<StochasticLabViewProps> = ({
                 .filter((u) => !u.isBenchmark)
                 .map((u) => (
                   <option key={u.symbol} value={u.symbol}>
-                    {u.symbol}
+                    {u.symbol} ({u.currency ?? 'INR'})
                   </option>
                 ))}
             </select>
           )}
           <span className="text-slate-400">
-            SPOT: <strong className="text-slate-100">₹{latestClose?.toFixed(2) ?? '—'}</strong> · EMP &mu;:{' '}
-            <strong className="text-sky-300">{empData ? `${(empData.muAnnual * 100).toFixed(1)}%` : '—'}</strong> · EMP &sigma;:{' '}
-            <strong className="text-amber-300">{empData ? `${(empData.sigmaAnnual * 100).toFixed(1)}%` : '—'}</strong> · GARCH:{' '}
-            <strong className="text-teal-300">{garchVolLatest ? `${(garchVolLatest * 100).toFixed(1)}%` : '—'}</strong>
+            SPOT: <strong className="text-slate-100">{formatMoney(latestClose, currency)}</strong> · EMP &mu;:{' '}
+            <strong className="text-sky-300">{empData ? `${(empData.muAnnual * 100).toFixed(2)}%` : '—'}</strong> · EMP &sigma;:{' '}
+            <strong className="text-amber-300">{empData ? `${(empData.sigmaAnnual * 100).toFixed(2)}%` : '—'}</strong> · GARCH:{' '}
+            <strong className="text-teal-300">{garchVolLatest ? `${(garchVolLatest * 100).toFixed(2)}%` : '—'}</strong>
           </span>
           <button
-            onClick={() => calibrateToSymbol(stockSnap, empData)}
+            onClick={() => calibrateToSymbol(stockSnap, empData, ouCal)}
             className="flex items-center gap-1 px-2 py-0.5 border border-[#1d344d] bg-[#0a1420] hover:border-teal-400 text-teal-300"
-            title="Reset parameters to active stock's empirical history"
           >
             <RefreshCw className="w-2.5 h-2.5" />
             Calibrate to {symbol}
@@ -190,12 +395,12 @@ export const StochasticLabView: React.FC<StochasticLabViewProps> = ({
         <div className="space-y-1.5">
           <div className="bg-[#080c12] border border-[#162231] p-2.5 grid grid-cols-2 md:grid-cols-6 gap-2.5 text-[11px] font-mono">
             <label className="block">
-              <span className="text-[10px] text-slate-400">Spot S₀ (INR)</span>
+              <span className="text-[10px] text-slate-400">Spot S₀ ({currency})</span>
               <input
                 type="number"
                 step="0.5"
                 value={gbmParams.s0}
-                onChange={(e) => setGbmParams({ ...gbmParams, s0: Math.max(1, Number(e.target.value) || 1) })}
+                onChange={(e) => setGbmParams({ ...gbmParams, s0: Math.max(0.01, Number(e.target.value) || 1) })}
                 className="w-full mt-0.5 bg-[#04070c] border border-[#162231] px-2 py-1 text-slate-100"
               />
             </label>
@@ -255,62 +460,101 @@ export const StochasticLabView: React.FC<StochasticLabViewProps> = ({
           </div>
 
           {tab === 'gbm' ? (
+            <>
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-1.5">
+                <TerminalPanel
+                  title={`GBM Shaded Percentile Fan — ${symbol}`}
+                  subtitle={`S₀=${cSym}${gbmParams.s0}, μ=${(gbmParams.mu * 100).toFixed(2)}%, σ=${(gbmParams.sigma * 100).toFixed(2)}% · P5–P95 & IQR`}
+                >
+                  <PlotlyChart
+                    height={290}
+                    data={buildFanTraces(
+                      gbmData.dayGrid,
+                      gbmData.envelopes,
+                      gbmData.paths,
+                      gbmParams.s0,
+                      gbmData.distributionMetrics?.p5Price
+                    )}
+                    layout={{ xaxis: { title: 'Trading Sessions Forward' }, yaxis: { title: `Price (${currency})` } }}
+                  />
+                </TerminalPanel>
+
+                <TerminalPanel
+                  title={`Terminal Price Density S_T (${gbmParams.horizonDays}d)`}
+                  subtitle={`Median ${formatMoney(gbmData.distributionMetrics?.medianPrice, currency)} · 95% VaR ${gbmData.distributionMetrics?.var95Pct}%`}
+                >
+                  <PlotlyChart
+                    height={290}
+                    data={[
+                      { x: gbmData.finalPrices, type: 'histogram', nbinsx: 42, name: 'S_T Density', marker: { color: '#2dd4bf' } },
+                    ]}
+                    layout={{
+                      xaxis: { title: `Terminal Price S_T (${currency})` },
+                      yaxis: { title: 'Path Frequency' },
+                      shapes: [
+                        {
+                          type: 'line',
+                          x0: gbmParams.s0,
+                          x1: gbmParams.s0,
+                          y0: 0,
+                          y1: 1,
+                          yref: 'paper',
+                          line: { color: '#94a3b8', width: 1.5, dash: 'dash' },
+                        },
+                        {
+                          type: 'line',
+                          x0: gbmData.distributionMetrics?.p5Price ?? gbmParams.s0,
+                          x1: gbmData.distributionMetrics?.p5Price ?? gbmParams.s0,
+                          y0: 0,
+                          y1: 1,
+                          yref: 'paper',
+                          line: { color: '#ef4444', width: 1.8, dash: 'dot' },
+                        },
+                      ],
+                    }}
+                  />
+                </TerminalPanel>
+              </div>
+              <DistributionMetricsStrip metrics={gbmData.distributionMetrics} currency={currency} title={`GBM TERMINAL PRECISION TABLE — ${symbol}`} />
+            </>
+          ) : (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-1.5">
-              <TerminalPanel
-                title={`Geometric Brownian Motion — ${symbol} Calibration`}
-                subtitle={`dS_t = μS_t dt + σS_t dW_t · S₀=₹${gbmParams.s0}, μ=${(gbmParams.mu * 100).toFixed(1)}%, σ=${(gbmParams.sigma * 100).toFixed(1)}%`}
-              >
+              <TerminalPanel title="Itô's Lemma Convexity Adjustment & Quadratic Variation" subtitle="Exact verification of -σ²/2 drift drag and [ln S, ln S]_T = σ²T">
+                <div className="space-y-2 text-[11px] font-mono text-slate-300 bg-[#04070c] p-3 border border-[#162231]">
+                  <div>1. Asset SDE: <span className="text-teal-300">dS_t = μ S_t dt + σ S_t dW_t</span></div>
+                  <div>2. Log Transform: <span className="text-sky-300">d ln(S_t) = (μ - σ²/2) dt + σ dW_t</span></div>
+                  <div className="pt-2 border-t border-[#162231] space-y-1">
+                    <div className="flex justify-between"><span>Arithmetic Drift &mu;:</span><span>{(gbmData.itoComparison.theoreticalArithmeticDrift * 100).toFixed(3)}%</span></div>
+                    <div className="flex justify-between"><span>Itô Variance Drag (-&sigma;²/2):</span><span className="text-red-400">{(gbmData.itoComparison.itoCorrectionTerm * 100).toFixed(3)}%</span></div>
+                    <div className="flex justify-between"><span>Theoretical Log-Drift (&mu; - &sigma;²/2):</span><span className="text-teal-300">{(gbmData.itoComparison.itoLogDrift * 100).toFixed(3)}%</span></div>
+                    <div className="flex justify-between"><span>Sample Annualized Log-Drift:</span><span className="text-sky-300">{(gbmData.itoComparison.empiricalAnnualizedLogDrift * 100).toFixed(3)}%</span></div>
+                    <div className="flex justify-between"><span>E[S_T] Theo vs Sample Mean:</span><span>{formatMoney(gbmData.itoComparison.theoreticalExpectedFinalPrice, currency)} vs {formatMoney(gbmData.itoComparison.empiricalMeanFinalPrice, currency)}</span></div>
+                    <div className="flex justify-between border-t border-[#162231] pt-1">
+                      <span>Quadratic Variation &Sigma;(d ln S)² vs &sigma;²T:</span>
+                      <span className="text-amber-300">
+                        {gbmData.itoComparison.empiricalMeanQuadVarT} vs {gbmData.itoComparison.theoreticalSigmaSquaredT}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </TerminalPanel>
+
+              <TerminalPanel title="Quadratic Variation Convergence: Σ(d ln S_t)² vs σ²t" subtitle="Pathwise accumulated log-return variance converging to deterministic σ²t">
                 <PlotlyChart
-                  height={285}
+                  height={280}
                   data={[
-                    ...gbmData.paths.slice(0, 25).map((p: number[]) => ({
+                    ...(gbmData.qvLogPaths ?? []).slice(0, 15).map((qp: number[]) => ({
                       x: gbmData.dayGrid,
-                      y: p,
+                      y: qp,
                       type: 'scatter',
                       mode: 'lines',
                       showlegend: false,
                       line: { width: 1, color: 'rgba(56,189,248,0.28)' },
                     })),
-                    { x: gbmData.dayGrid, y: gbmData.expectedPath, type: 'scatter', mode: 'lines', name: 'Mean E[S_t] = S₀e^(μt)', line: { color: '#f59e0b', width: 2.2 } },
-                    { x: gbmData.dayGrid, y: gbmData.medianPath, type: 'scatter', mode: 'lines', name: 'Median = S₀e^((μ-σ²/2)t)', line: { color: '#2dd4bf', width: 2, dash: 'dash' } },
+                    { x: gbmData.dayGrid, y: gbmData.qvTheoPath, type: 'scatter', mode: 'lines', name: 'Theo σ²t', line: { color: '#f59e0b', width: 2.2, dash: 'dash' } },
+                    { x: gbmData.dayGrid, y: gbmData.qvEmpMeanPath, type: 'scatter', mode: 'lines', name: 'Mean Emp QV', line: { color: '#2dd4bf', width: 2 } },
                   ]}
-                  layout={{ xaxis: { title: 'Trading Sessions Forward' }, yaxis: { title: 'Price (INR)' } }}
-                />
-              </TerminalPanel>
-
-              <TerminalPanel title={`Terminal Distribution S_T (${gbmParams.horizonDays}d)`} subtitle="Log-normal price density across simulated sample paths">
-                <PlotlyChart
-                  height={285}
-                  data={[{ x: gbmData.finalPrices, type: 'histogram', nbinsx: 40, marker: { color: '#2dd4bf' } }]}
-                  layout={{ xaxis: { title: 'Terminal Price S_T (INR)' }, yaxis: { title: 'Path Frequency' } }}
-                />
-              </TerminalPanel>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-1.5">
-              <TerminalPanel title="Itô's Lemma Convexity Adjustment for ln(S_t)" subtitle="Empirical verification of -σ²/2 log-drift drag on active NSE calibration">
-                <div className="space-y-2 text-[11px] font-mono text-slate-300 bg-[#04070c] p-3 border border-[#162231]">
-                  <div>1. Asset SDE: <span className="text-teal-300">dS_t = μ S_t dt + σ S_t dW_t</span></div>
-                  <div>2. Transform: <span className="text-sky-300">f(S) = ln(S)</span> &rarr; f&apos; = 1/S, f&apos;&apos; = -1/S²</div>
-                  <div>3. Quadratic variation: <span className="text-amber-300">(dS_t)² = σ² S_t² dt</span></div>
-                  <div className="p-2 bg-[#080c12] border border-teal-500/30 text-teal-300 font-semibold">
-                    d ln(S_t) = (μ - σ²/2) dt + σ dW_t
-                  </div>
-                  <div className="pt-2 border-t border-[#162231] space-y-1">
-                    <div className="flex justify-between"><span>Calibrated Arithmetic Drift &mu;:</span><span>{(gbmData.itoComparison.theoreticalArithmeticDrift * 100).toFixed(2)}%</span></div>
-                    <div className="flex justify-between"><span>Itô Variance Drag (-&sigma;²/2):</span><span className="text-red-400">{(gbmData.itoComparison.itoCorrectionTerm * 100).toFixed(2)}%</span></div>
-                    <div className="flex justify-between"><span>Theoretical Log-Drift (&mu; - &sigma;²/2):</span><span className="text-teal-300">{(gbmData.itoComparison.itoLogDrift * 100).toFixed(2)}%</span></div>
-                    <div className="flex justify-between"><span>Simulated Sample Log-Drift:</span><span className="text-sky-300">{(gbmData.itoComparison.empiricalAnnualizedLogDrift * 100).toFixed(2)}%</span></div>
-                    <div className="flex justify-between"><span>E[S_T] Theo vs Simulated Mean:</span><span>₹{gbmData.itoComparison.theoreticalExpectedFinalPrice} vs ₹{gbmData.itoComparison.empiricalMeanFinalPrice}</span></div>
-                  </div>
-                </div>
-              </TerminalPanel>
-
-              <TerminalPanel title="Horizon Log-Return Histogram ln(S_T / S₀)" subtitle="Centered around Itô drift (μ - σ²/2)T">
-                <PlotlyChart
-                  height={280}
-                  data={[{ x: gbmData.logReturns.map((r: number) => r * 100), type: 'histogram', nbinsx: 35, marker: { color: '#f59e0b' } }]}
-                  layout={{ xaxis: { title: 'Cumulative Log Return (%)' }, yaxis: { title: 'Path Count' } }}
+                  layout={{ xaxis: { title: 'Trading Sessions' }, yaxis: { title: 'Cumulative Quadratic Variation' } }}
                 />
               </TerminalPanel>
             </div>
@@ -318,40 +562,184 @@ export const StochasticLabView: React.FC<StochasticLabViewProps> = ({
         </div>
       )}
 
-      {/* Empirical vs GBM */}
-      {tab === 'empirical' && empData && (
+      {/* Merton Jump-Diffusion */}
+      {tab === 'jump' && (
         <div className="space-y-1.5">
-          <div className="grid grid-cols-2 md:grid-cols-5 gap-1.5 font-mono">
-            <div className="bg-[#080c12] border border-[#162231] px-2.5 py-1.5">
-              <div className="text-[10px] text-slate-400">Empirical Skewness</div>
-              <div className="text-sm font-semibold text-slate-100">{empData.skewness}</div>
-            </div>
-            <div className="bg-[#080c12] border border-[#162231] px-2.5 py-1.5">
-              <div className="text-[10px] text-slate-400">Excess Kurtosis (GBM=0)</div>
-              <div className="text-sm font-semibold text-amber-300">{empData.excessKurtosis}</div>
-            </div>
-            <div className="bg-[#080c12] border border-[#162231] px-2.5 py-1.5">
-              <div className="text-[10px] text-slate-400">|r| &gt; 2&sigma; (Actual vs GBM)</div>
-              <div className="text-sm font-semibold text-sky-300">
-                {empData.tailProb2Sigma.actual}% vs {empData.tailProb2Sigma.gbm}%
+          <div className="bg-[#080c12] border border-[#162231] p-2.5 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 text-[11px] font-mono">
+            <label className="block">
+              <span className="text-[10px] text-slate-400">Spot S₀ ({currency})</span>
+              <input type="number" step="0.5" value={jumpParams.s0} onChange={(e) => setJumpParams({ ...jumpParams, s0: Math.max(1, Number(e.target.value) || 1) })} className="w-full mt-0.5 bg-[#04070c] border border-[#162231] px-1.5 py-1" />
+            </label>
+            <label className="block">
+              <span className="text-[10px] text-slate-400">Drift &mu;</span>
+              <input type="number" step="0.01" value={jumpParams.mu} onChange={(e) => setJumpParams({ ...jumpParams, mu: Number(e.target.value) })} className="w-full mt-0.5 bg-[#04070c] border border-[#162231] px-1.5 py-1 text-sky-300" />
+            </label>
+            <label className="block">
+              <span className="text-[10px] text-slate-400">Diff Vol &sigma;</span>
+              <input type="number" step="0.01" min="0.02" value={jumpParams.sigma} onChange={(e) => setJumpParams({ ...jumpParams, sigma: Math.max(0.02, Number(e.target.value)) })} className="w-full mt-0.5 bg-[#04070c] border border-[#162231] px-1.5 py-1 text-amber-300" />
+            </label>
+            <label className="block">
+              <span className="text-[10px] text-slate-400">Jump &lambda; (/yr)</span>
+              <input type="number" step="0.5" min="0" value={jumpParams.jumpIntensityLambda} onChange={(e) => setJumpParams({ ...jumpParams, jumpIntensityLambda: Math.max(0, Number(e.target.value)) })} className="w-full mt-0.5 bg-[#04070c] border border-[#162231] px-1.5 py-1 text-red-300" />
+            </label>
+            <label className="block">
+              <span className="text-[10px] text-slate-400">Mean Jump &mu;_J</span>
+              <input type="number" step="0.005" value={jumpParams.jumpMeanLog} onChange={(e) => setJumpParams({ ...jumpParams, jumpMeanLog: Number(e.target.value) })} className="w-full mt-0.5 bg-[#04070c] border border-[#162231] px-1.5 py-1" />
+            </label>
+            <label className="block">
+              <span className="text-[10px] text-slate-400">Jump Vol &sigma;_J</span>
+              <input type="number" step="0.005" min="0.005" value={jumpParams.jumpStdLog} onChange={(e) => setJumpParams({ ...jumpParams, jumpStdLog: Math.max(0.005, Number(e.target.value)) })} className="w-full mt-0.5 bg-[#04070c] border border-[#162231] px-1.5 py-1" />
+            </label>
+            <label className="block">
+              <span className="text-[10px] text-slate-400">Horizon (d)</span>
+              <input type="number" min={5} max={504} value={jumpParams.horizonDays} onChange={(e) => setJumpParams({ ...jumpParams, horizonDays: Math.max(5, Math.min(504, Number(e.target.value) || 20)) })} className="w-full mt-0.5 bg-[#04070c] border border-[#162231] px-1.5 py-1" />
+            </label>
+            <label className="block">
+              <span className="text-[10px] text-slate-400">Paths</span>
+              <input type="number" min={20} max={1000} step={25} value={jumpParams.nPaths} onChange={(e) => setJumpParams({ ...jumpParams, nPaths: Math.max(20, Math.min(1000, Number(e.target.value) || 250)) })} className="w-full mt-0.5 bg-[#04070c] border border-[#162231] px-1.5 py-1" />
+            </label>
+          </div>
+          {jumpData && (
+            <>
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-1.5">
+                <TerminalPanel
+                  title={`Merton Jump-Diffusion Fan — ${symbol}`}
+                  subtitle={`dS/S = (μ-λk)dt + σdW + (Y-1)dN · Avg Jumps/Path: ${jumpData.avgJumpsPerPath} · Compensator k: ${jumpData.jumpCompensatorK}`}
+                >
+                  <PlotlyChart
+                    height={285}
+                    data={buildFanTraces(
+                      jumpData.dayGrid,
+                      jumpData.envelopes,
+                      jumpData.paths,
+                      jumpParams.s0,
+                      jumpData.distributionMetrics?.p5Price
+                    )}
+                    layout={{ xaxis: { title: 'Trading Sessions' }, yaxis: { title: `Price (${currency})` } }}
+                  />
+                </TerminalPanel>
+                <TerminalPanel
+                  title={`Fat-Tailed Return Distribution (${jumpParams.horizonDays}d)`}
+                  subtitle={`Skewness: ${jumpData.distributionMetrics?.skewness} · Excess Kurtosis: ${jumpData.distributionMetrics?.excessKurtosis}`}
+                >
+                  <PlotlyChart
+                    height={285}
+                    data={[{ x: jumpData.totalReturnsPct, type: 'histogram', nbinsx: 45, marker: { color: '#f59e0b' } }]}
+                    layout={{ xaxis: { title: 'Total Return (%)' }, yaxis: { title: 'Path Count' } }}
+                  />
+                </TerminalPanel>
               </div>
-            </div>
-            <div className="bg-[#080c12] border border-[#162231] px-2.5 py-1.5">
-              <div className="text-[10px] text-slate-400">|r| &gt; 3&sigma; (Actual vs GBM)</div>
-              <div className="text-sm font-semibold text-red-400">
-                {empData.tailProb3Sigma.actual}% vs {empData.tailProb3Sigma.gbm}%
+              <DistributionMetricsStrip metrics={jumpData.distributionMetrics} currency={currency} title={`MERTON JUMP-DIFFUSION PRECISION — ${symbol}`} />
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Heston Stochastic Volatility */}
+      {tab === 'heston' && (
+        <div className="space-y-1.5">
+          <div className="bg-[#080c12] border border-[#162231] p-2.5 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 text-[11px] font-mono">
+            <label className="block">
+              <span className="text-[10px] text-slate-400">Spot S₀ ({currency})</span>
+              <input type="number" step="0.5" value={hestonParams.s0} onChange={(e) => setHestonParams({ ...hestonParams, s0: Math.max(1, Number(e.target.value) || 1) })} className="w-full mt-0.5 bg-[#04070c] border border-[#162231] px-1.5 py-1" />
+            </label>
+            <label className="block">
+              <span className="text-[10px] text-slate-400">Init Var v₀</span>
+              <input type="number" step="0.005" min="0.001" value={hestonParams.v0} onChange={(e) => setHestonParams({ ...hestonParams, v0: Math.max(0.001, Number(e.target.value)) })} className="w-full mt-0.5 bg-[#04070c] border border-[#162231] px-1.5 py-1 text-amber-300" />
+            </label>
+            <label className="block">
+              <span className="text-[10px] text-slate-400">LR Var &theta;</span>
+              <input type="number" step="0.005" min="0.001" value={hestonParams.theta} onChange={(e) => setHestonParams({ ...hestonParams, theta: Math.max(0.001, Number(e.target.value)) })} className="w-full mt-0.5 bg-[#04070c] border border-[#162231] px-1.5 py-1 text-teal-300" />
+            </label>
+            <label className="block">
+              <span className="text-[10px] text-slate-400">Speed &kappa;</span>
+              <input type="number" step="0.2" min="0.1" value={hestonParams.kappa} onChange={(e) => setHestonParams({ ...hestonParams, kappa: Math.max(0.1, Number(e.target.value)) })} className="w-full mt-0.5 bg-[#04070c] border border-[#162231] px-1.5 py-1" />
+            </label>
+            <label className="block">
+              <span className="text-[10px] text-slate-400">Vol-of-Vol &xi;</span>
+              <input type="number" step="0.05" min="0.05" value={hestonParams.xi} onChange={(e) => setHestonParams({ ...hestonParams, xi: Math.max(0.05, Number(e.target.value)) })} className="w-full mt-0.5 bg-[#04070c] border border-[#162231] px-1.5 py-1 text-sky-300" />
+            </label>
+            <label className="block">
+              <span className="text-[10px] text-slate-400">Corr &rho; [-0.95,0.95]</span>
+              <input type="number" step="0.05" min="-0.95" max="0.95" value={hestonParams.rho} onChange={(e) => setHestonParams({ ...hestonParams, rho: Math.max(-0.95, Math.min(0.95, Number(e.target.value))) })} className="w-full mt-0.5 bg-[#04070c] border border-[#162231] px-1.5 py-1 text-red-300" />
+            </label>
+            <label className="block">
+              <span className="text-[10px] text-slate-400">Horizon (d)</span>
+              <input type="number" min={5} max={504} value={hestonParams.horizonDays} onChange={(e) => setHestonParams({ ...hestonParams, horizonDays: Math.max(5, Math.min(504, Number(e.target.value) || 126)) })} className="w-full mt-0.5 bg-[#04070c] border border-[#162231] px-1.5 py-1" />
+            </label>
+            <div className="flex flex-col justify-end">
+              <div className={`px-2 py-1 border text-[10px] ${hestonData?.fellerSatisfied ? 'border-emerald-500/50 text-emerald-300 bg-emerald-950/30' : 'border-amber-500/50 text-amber-300 bg-amber-950/30'}`}>
+                Feller 2κθ/ξ² = {hestonData?.fellerRatio ?? '—'} ({hestonData?.fellerSatisfied ? 'OK' : '<1'})
               </div>
-            </div>
-            <div className="bg-[#080c12] border border-[#162231] px-2.5 py-1.5">
-              <div className="text-[10px] text-slate-400">Sample Size</div>
-              <div className="text-sm font-semibold text-slate-100">{empData.nObs} sessions</div>
             </div>
           </div>
 
+          {hestonData && (
+            <>
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-1.5">
+                <TerminalPanel
+                  title={`Heston Stochastic Volatility Price Fan — ${symbol}`}
+                  subtitle={`Leverage ρ=${hestonParams.rho} · P5–P95 & IQR`}
+                >
+                  <PlotlyChart
+                    height={285}
+                    data={buildFanTraces(
+                      hestonData.dayGrid,
+                      hestonData.priceEnvelopes,
+                      hestonData.pricePaths,
+                      hestonParams.s0,
+                      hestonData.distributionMetrics?.p5Price
+                    )}
+                    layout={{ xaxis: { title: 'Trading Sessions' }, yaxis: { title: `Price (${currency})` } }}
+                  />
+                </TerminalPanel>
+                <TerminalPanel
+                  title="Simulated Instantaneous Annualized Volatility Paths √v_t (%)"
+                  subtitle={`v₀→Vol ${(Math.sqrt(hestonParams.v0) * 100).toFixed(1)}% · Long-Run θ→Vol ${(Math.sqrt(hestonParams.theta) * 100).toFixed(1)}%`}
+                >
+                  <PlotlyChart
+                    height={285}
+                    data={[
+                      ...hestonData.volPathsPct.slice(0, 15).map((vp: number[]) => ({
+                        x: hestonData.dayGrid,
+                        y: vp,
+                        type: 'scatter',
+                        mode: 'lines',
+                        showlegend: false,
+                        line: { width: 0.9, color: 'rgba(245,158,11,0.25)' },
+                      })),
+                      { x: hestonData.dayGrid, y: hestonData.volEnvelopesPct.p95, type: 'scatter', mode: 'lines', name: 'Vol P95', line: { color: '#ef4444', dash: 'dot', width: 1.5 } },
+                      { x: hestonData.dayGrid, y: hestonData.volEnvelopesPct.p50, type: 'scatter', mode: 'lines', name: 'Vol P50', line: { color: '#2dd4bf', width: 2.2 } },
+                      { x: hestonData.dayGrid, y: hestonData.volEnvelopesPct.p5, type: 'scatter', mode: 'lines', name: 'Vol P5', line: { color: '#10b981', dash: 'dot', width: 1.5 } },
+                    ]}
+                    layout={{ xaxis: { title: 'Trading Sessions' }, yaxis: { title: 'Annualised Vol (%)' } }}
+                  />
+                </TerminalPanel>
+              </div>
+              <DistributionMetricsStrip metrics={hestonData.distributionMetrics} currency={currency} title={`HESTON TERMINAL PRECISION — ${symbol}`} />
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Empirical vs GBM */}
+      {tab === 'empirical' && empData && (
+        <div className="space-y-1.5">
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-1.5 font-mono">
+            <MetricCard label="Skewness" value={String(empData.skewness)} />
+            <MetricCard label="Excess Kurtosis" value={String(empData.excessKurtosis)} accent="text-amber-300" />
+            <MetricCard label="Jarque-Bera Stat" value={String(empData.jarqueBeraStat)} accent="text-red-400" />
+            <MetricCard label="KS Max D" value={String(empData.ksMaxD)} accent="text-sky-300" />
+            <MetricCard label="|r| > 2σ (Act/GBM)" value={`${empData.tailProb2Sigma.actual}% / ${empData.tailProb2Sigma.gbm}%`} accent="text-sky-300" />
+            <MetricCard label="|r| > 3σ (Act/GBM)" value={`${empData.tailProb3Sigma.actual}% / ${empData.tailProb3Sigma.gbm}%`} accent="text-red-400" />
+            <MetricCard label="1d 95% VaR (Emp/N)" value={`${empData.oneDayVar95?.empiricalPct}% / ${empData.oneDayVar95?.gbmNormalPct}%`} accent="text-amber-300" />
+            <MetricCard label="1d 95% CVaR (Emp/N)" value={`${empData.oneDayCvar95?.empiricalPct}% / ${empData.oneDayCvar95?.gbmNormalPct}%`} accent="text-red-400" />
+          </div>
+
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-1.5">
-            <TerminalPanel title={`Observed ${symbol} Returns vs GBM Normal Simulation`} subtitle="Highlights sharper peak & tail departure from constant-vol GBM">
+            <TerminalPanel title={`Observed ${symbol} Returns vs GBM Normal Simulation`} subtitle={`Sample: ${empData.nObs} sessions · P(r ≤ -3%): Actual ${empData.drawdownDailyProbs?.leNeg3Pct?.actual}% vs GBM ${empData.drawdownDailyProbs?.leNeg3Pct?.gbm}%`}>
               <PlotlyChart
-                height={275}
+                height={285}
                 data={[
                   { x: empData.actualPctReturns, type: 'histogram', nbinsx: 45, opacity: 0.65, name: `Actual ${symbol}`, marker: { color: '#2dd4bf' } },
                   { x: empData.simPctReturns, type: 'histogram', nbinsx: 45, opacity: 0.5, name: 'Simulated GBM Normal', marker: { color: '#f59e0b' } },
@@ -360,9 +748,9 @@ export const StochasticLabView: React.FC<StochasticLabViewProps> = ({
               />
             </TerminalPanel>
 
-            <TerminalPanel title={`Q-Q Tail Check: Actual ${symbol} vs Normal GBM`} subtitle="Non-linear wings quantify heavy-tail stress exposure missed by GBM">
+            <TerminalPanel title={`Q-Q Tail Check: Actual ${symbol} vs Normal GBM`} subtitle="Wing departures prove fat tails & volatility clustering missed by constant-vol GBM">
               <PlotlyChart
-                height={275}
+                height={285}
                 data={[
                   { x: empData.qqPoints.map((p: any) => p.theoretical), y: empData.qqPoints.map((p: any) => p.empirical), type: 'scatter', mode: 'markers', name: 'Empirical vs GBM', marker: { color: '#38bdf8', size: 5 } },
                   { x: [-5, 5], y: [-5, 5], type: 'scatter', mode: 'lines', name: '45° Gaussian Match', line: { color: '#ef4444', dash: 'dash', width: 1.2 } },
@@ -374,24 +762,38 @@ export const StochasticLabView: React.FC<StochasticLabViewProps> = ({
         </div>
       )}
 
-      {/* General SDE */}
+      {/* General SDE + Empirical OU Calibration */}
       {tab === 'sde' && sdeData && (
         <div className="space-y-1.5">
           <div className="bg-[#080c12] border border-[#162231] p-2.5 space-y-2 text-[11px] font-mono">
-            <div className="flex flex-wrap items-center gap-2 border-b border-[#162231] pb-2">
-              <span className="text-slate-400">Calibrated Process Preset:</span>
-              <button
-                onClick={() => applySdePreset('liquidity_ou')}
-                className={`px-2 py-0.5 border ${sdePreset === 'liquidity_ou' ? 'border-teal-500 text-teal-300 bg-teal-500/10' : 'border-[#162231] text-slate-400'}`}
-              >
-                {symbol} Mean-Reverting Liquidity Score (OU)
-              </button>
-              <button
-                onClick={() => applySdePreset('price_gbm')}
-                className={`px-2 py-0.5 border ${sdePreset === 'price_gbm' ? 'border-teal-500 text-teal-300 bg-teal-500/10' : 'border-[#162231] text-slate-400'}`}
-              >
-                {symbol} Price Diffusion (GBM)
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#162231] pb-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-slate-400">OLS Calibrated Process:</span>
+                <button
+                  onClick={() => applySdePreset('liquidity_ou')}
+                  className={`flex items-center gap-1 px-2 py-0.5 border ${sdePreset === 'liquidity_ou' ? 'border-teal-500 text-teal-300 bg-teal-500/10' : 'border-[#162231] text-slate-400'}`}
+                >
+                  <Sparkles className="w-3 h-3" />
+                  {symbol} Liquidity OU (OLS AR1)
+                </button>
+                <button
+                  onClick={() => applySdePreset('vol_ou')}
+                  className={`px-2 py-0.5 border ${sdePreset === 'vol_ou' ? 'border-teal-500 text-teal-300 bg-teal-500/10' : 'border-[#162231] text-slate-400'}`}
+                >
+                  {symbol} Realised Vol CIR (OLS)
+                </button>
+                <button
+                  onClick={() => applySdePreset('price_gbm')}
+                  className={`px-2 py-0.5 border ${sdePreset === 'price_gbm' ? 'border-teal-500 text-teal-300 bg-teal-500/10' : 'border-[#162231] text-slate-400'}`}
+                >
+                  {symbol} Price GBM
+                </button>
+              </div>
+              {ouCal && (
+                <span className="text-[10px] text-amber-300">
+                  AR(1) OLS Fit ({ouCal.targetSeries}): R²={ouCal.rSquared} · Half-Life={ouCal.halfLifeDays}d · θ={ouCal.theta}
+                </span>
+              )}
             </div>
 
             <div className="grid grid-cols-2 md:grid-cols-6 gap-2">
@@ -417,15 +819,15 @@ export const StochasticLabView: React.FC<StochasticLabViewProps> = ({
               </label>
               <label className="block">
                 <span className="text-[10px] text-slate-400">Speed &kappa; / Drift &mu;</span>
-                <input type="number" step="0.1" value={sdeParams.driftParam} onChange={(e) => setSdeParams({ ...sdeParams, driftParam: Number(e.target.value) })} className="w-full mt-0.5 bg-[#04070c] border border-[#162231] px-2 py-1" />
+                <input type="number" step="0.1" value={sdeParams.driftParam} onChange={(e) => setSdeParams({ ...sdeParams, driftParam: Number(e.target.value) })} className="w-full mt-0.5 bg-[#04070c] border border-[#162231] px-2 py-1 text-sky-300" />
               </label>
               <label className="block">
                 <span className="text-[10px] text-slate-400">Diffusion &sigma;</span>
-                <input type="number" step="0.1" value={sdeParams.diffusionParam} onChange={(e) => setSdeParams({ ...sdeParams, diffusionParam: Number(e.target.value) })} className="w-full mt-0.5 bg-[#04070c] border border-[#162231] px-2 py-1" />
+                <input type="number" step="0.1" value={sdeParams.diffusionParam} onChange={(e) => setSdeParams({ ...sdeParams, diffusionParam: Number(e.target.value) })} className="w-full mt-0.5 bg-[#04070c] border border-[#162231] px-2 py-1 text-amber-300" />
               </label>
               <label className="block">
                 <span className="text-[10px] text-slate-400">Long-Run Target &theta;</span>
-                <input type="number" step="0.5" value={sdeParams.meanReversionLevel} onChange={(e) => setSdeParams({ ...sdeParams, meanReversionLevel: Number(e.target.value) })} className="w-full mt-0.5 bg-[#04070c] border border-[#162231] px-2 py-1" />
+                <input type="number" step="0.5" value={sdeParams.meanReversionLevel} onChange={(e) => setSdeParams({ ...sdeParams, meanReversionLevel: Number(e.target.value) })} className="w-full mt-0.5 bg-[#04070c] border border-[#162231] px-2 py-1 text-teal-300" />
               </label>
               <label className="block">
                 <span className="text-[10px] text-slate-400">Horizon (Years)</span>
@@ -435,36 +837,55 @@ export const StochasticLabView: React.FC<StochasticLabViewProps> = ({
           </div>
 
           <TerminalPanel
-            title="Euler-Maruyama SDE Simulator: dX_t = a(X_t, t)dt + b(X_t, t)dW_t"
-            subtitle="Configurable mean-reverting liquidity or asset diffusion trajectories"
+            title="Euler-Maruyama SDE Shaded Envelope & Analytical Expectation"
+            subtitle={`P5–P95 & P25–P75 fan across ${sdeData.stats?.nPaths} paths · dt=${sdeData.stats?.dt}`}
           >
             <PlotlyChart
-              height={315}
-              data={sdeData.paths.map((p: number[]) => ({
-                x: sdeData.tGrid,
-                y: p,
-                type: 'scatter',
-                mode: 'lines',
-                showlegend: false,
-                line: { width: 1.2, color: 'rgba(56,189,248,0.5)' },
-              }))}
+              height={310}
+              data={[
+                { x: sdeData.tGrid, y: sdeData.envelopes.p95, type: 'scatter', mode: 'lines', line: { width: 0 }, showlegend: false, hoverinfo: 'skip' },
+                { x: sdeData.tGrid, y: sdeData.envelopes.p5, type: 'scatter', mode: 'lines', fill: 'tonexty', fillcolor: 'rgba(56,189,248,0.12)', name: 'P5–P95', line: { width: 1, color: 'rgba(239,68,68,0.45)', dash: 'dot' } },
+                { x: sdeData.tGrid, y: sdeData.envelopes.p75, type: 'scatter', mode: 'lines', line: { width: 0 }, showlegend: false, hoverinfo: 'skip' },
+                { x: sdeData.tGrid, y: sdeData.envelopes.p25, type: 'scatter', mode: 'lines', fill: 'tonexty', fillcolor: 'rgba(45,212,191,0.18)', name: 'P25–P75', line: { width: 1, color: 'rgba(45,212,191,0.45)', dash: 'dot' } },
+                ...sdeData.paths.slice(0, 15).map((p: number[]) => ({
+                  x: sdeData.tGrid,
+                  y: p,
+                  type: 'scatter',
+                  mode: 'lines',
+                  showlegend: false,
+                  line: { width: 0.9, color: 'rgba(148,163,184,0.22)' },
+                })),
+                { x: sdeData.tGrid, y: sdeData.theoreticalMeanPath, type: 'scatter', mode: 'lines', name: 'Analytical E[X_t]', line: { color: '#f59e0b', width: 2, dash: 'dash' } },
+                { x: sdeData.tGrid, y: sdeData.envelopes.p50, type: 'scatter', mode: 'lines', name: 'P50 Median', line: { color: '#2dd4bf', width: 2.2 } },
+              ]}
               layout={{ xaxis: { title: 'Time t (Years)' }, yaxis: { title: 'State Variable X_t' } }}
             />
           </TerminalPanel>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-1.5 font-mono">
+            <MetricCard label="Initial X₀" value={String(sdeData.stats?.x0)} />
+            <MetricCard label="Sim Mean X_T" value={String(sdeData.stats?.meanFinal)} accent="text-amber-300" />
+            <MetricCard label="Analytical E[X_T]" value={String(sdeData.stats?.theoreticalMeanFinal)} accent="text-sky-300" />
+            <MetricCard label="P50 Median" value={String(sdeData.stats?.medianFinal)} accent="text-teal-300" />
+            <MetricCard label="Std Dev X_T" value={String(sdeData.stats?.stdFinal)} />
+            <MetricCard label="P5 / P95" value={`${sdeData.stats?.p5Final} / ${sdeData.stats?.p95Final}`} accent="text-sky-300" />
+            <MetricCard label="Min / Max" value={`${sdeData.stats?.minFinal} / ${sdeData.stats?.maxFinal}`} />
+            <MetricCard label="OU Half-Life" value={sdeData.stats?.halfLifeDays != null ? `${sdeData.stats.halfLifeDays} d` : 'N/A'} accent="text-emerald-400" />
+          </div>
         </div>
       )}
 
-      {/* Brownian Motion Diagnostics */}
+      {/* Brownian Motion Diagnostics + Quadratic Variation */}
       {tab === 'bm' && bmData && (
         <div className="space-y-1.5">
           <div className="bg-[#080c12] border border-[#162231] p-2.5 grid grid-cols-2 md:grid-cols-4 gap-2.5 text-[11px] font-mono">
             <label className="block">
               <span className="text-[10px] text-slate-400">Sample Paths</span>
-              <input type="number" min={5} max={150} value={bmParams.nPaths} onChange={(e) => setBmParams({ ...bmParams, nPaths: Number(e.target.value) || 25 })} className="w-full mt-0.5 bg-[#04070c] border border-[#162231] px-2 py-1" />
+              <input type="number" min={5} max={250} value={bmParams.nPaths} onChange={(e) => setBmParams({ ...bmParams, nPaths: Number(e.target.value) || 30 })} className="w-full mt-0.5 bg-[#04070c] border border-[#162231] px-2 py-1" />
             </label>
             <label className="block">
               <span className="text-[10px] text-slate-400">Time Steps</span>
-              <input type="number" min={10} max={252} value={bmParams.nSteps} onChange={(e) => setBmParams({ ...bmParams, nSteps: Number(e.target.value) || 100 })} className="w-full mt-0.5 bg-[#04070c] border border-[#162231] px-2 py-1" />
+              <input type="number" min={10} max={400} value={bmParams.nSteps} onChange={(e) => setBmParams({ ...bmParams, nSteps: Number(e.target.value) || 120 })} className="w-full mt-0.5 bg-[#04070c] border border-[#162231] px-2 py-1" />
             </label>
             <label className="block">
               <span className="text-[10px] text-slate-400">Horizon T (Years)</span>
@@ -476,10 +897,19 @@ export const StochasticLabView: React.FC<StochasticLabViewProps> = ({
             </label>
           </div>
 
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-1.5 font-mono">
+            <MetricCard label="dt Step" value={String(bmData.dt)} />
+            <MetricCard label="Emp Mean(W_T) vs 0" value={`${bmData.terminalStats?.empiricalMean}`} accent="text-teal-300" />
+            <MetricCard label="Emp Std(W_T) vs √T" value={`${bmData.terminalStats?.empiricalStd} vs ${bmData.terminalStats?.theoreticalStd}`} accent="text-amber-300" />
+            <MetricCard label="Inc Std (Emp vs √dt)" value={`${bmData.empiricalIncrementStd} vs ${bmData.theoreticalIncrementStd}`} accent="text-sky-300" />
+            <MetricCard label="P5 / P50 / P95" value={`${bmData.terminalStats?.p5} / ${bmData.terminalStats?.p50} / ${bmData.terminalStats?.p95}`} />
+            <MetricCard label="Mean QV(T) vs T" value={`${bmData.terminalStats?.meanQuadraticVariationT} vs ${bmData.terminalStats?.theoreticalQuadraticVariationT}`} accent="text-emerald-400" />
+          </div>
+
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-1.5">
-            <TerminalPanel title="Standard Brownian Motion Sample Paths W_t" subtitle="Quadratic variation E[W_t²] = t">
+            <TerminalPanel title="Standard Brownian Motion Sample Paths W_t" subtitle="Continuous-time martingale trajectories E[W_t]=0">
               <PlotlyChart
-                height={240}
+                height={250}
                 data={bmData.paths.map((p: number[], i: number) => ({
                   x: bmData.tGrid,
                   y: p,
@@ -492,15 +922,15 @@ export const StochasticLabView: React.FC<StochasticLabViewProps> = ({
               />
             </TerminalPanel>
 
-            <TerminalPanel title="Variance Scaling Verification: Empirical Var(W_t) vs t" subtitle={`ΔW Std: Emp ${bmData.empiricalIncrementStd} vs √Δt ${bmData.theoreticalIncrementStd}`}>
+            <TerminalPanel title="Variance & Quadratic Variation Scaling: [W,W]_t = ∑(ΔW_i)² → t" subtitle="Sample Var(W_t) and Sample Quadratic Variation vs Theoretical t">
               <PlotlyChart
-                height={240}
+                height={250}
                 data={[
-                  { x: bmData.tGrid, y: bmData.theoreticalVarByTime, type: 'scatter', mode: 'lines', name: 'Theo Var = t', line: { color: '#f59e0b', width: 2, dash: 'dash' } },
-                  { x: bmData.tGrid, y: bmData.empiricalVarByTime, type: 'scatter', mode: 'lines', name: 'Sample Var(W_t)', line: { color: '#2dd4bf', width: 2 } },
-                  { x: bmData.tGrid, y: bmData.empiricalMeanByTime, type: 'scatter', mode: 'lines', name: 'Sample Mean', line: { color: '#94a3b8', width: 1.2 } },
+                  { x: bmData.tGrid, y: bmData.theoreticalVarByTime, type: 'scatter', mode: 'lines', name: 'Theo t', line: { color: '#f59e0b', width: 2, dash: 'dash' } },
+                  { x: bmData.tGrid, y: bmData.empiricalQvMeanByTime, type: 'scatter', mode: 'lines', name: 'Mean QV ∑(ΔW)²', line: { color: '#38bdf8', width: 2 } },
+                  { x: bmData.tGrid, y: bmData.empiricalVarByTime, type: 'scatter', mode: 'lines', name: 'Sample Var(W_t)', line: { color: '#2dd4bf', width: 1.8 } },
                 ]}
-                layout={{ xaxis: { title: 'Time t' }, yaxis: { title: 'Mean / Variance' } }}
+                layout={{ xaxis: { title: 'Time t' }, yaxis: { title: 'Variance / QV' } }}
               />
             </TerminalPanel>
           </div>

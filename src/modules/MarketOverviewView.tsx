@@ -1,6 +1,6 @@
 import { Download, Plus, RotateCcw, Trash2, Upload } from 'lucide-react';
 import React, { useEffect, useMemo, useState } from 'react';
-import { apiDelete, apiGet, downloadCsv, scoreColorClass, sliceByDateRange } from '../api';
+import { apiDelete, apiGet, currencySymbol, downloadCsv, formatMoney, scoreColorClass, sliceByDateRange } from '../api';
 import { PlotlyChart } from '../components/PlotlyChart';
 import { TerminalPanel } from '../components/TerminalPanel';
 
@@ -294,13 +294,16 @@ export const MarketOverviewView: React.FC<MarketOverviewViewProps> = ({
                       className="hover:bg-[#0e1724] cursor-pointer group"
                     >
                       <td className="py-1 px-2 font-semibold text-slate-100 group-hover:text-teal-300">
-                        {r.symbol}
+                        <span>{r.symbol}</span>
+                        {r.currency && r.currency !== 'INR' && (
+                          <span className="ml-1 text-[9px] text-sky-400 font-normal">{r.exchange ?? 'USD'}</span>
+                        )}
                       </td>
                       <td className="py-1 px-2 text-slate-400 truncate max-w-[140px]">
                         {r.companyName}
                       </td>
                       <td className="py-1 px-2 text-right text-slate-200">
-                        {r.close != null ? r.close.toFixed(2) : '—'}
+                        {r.close != null ? formatMoney(r.close, r.currency) : '—'}
                       </td>
                       <td className="py-1 px-2 text-right text-slate-300">
                         {r.turnoverCr != null ? r.turnoverCr.toFixed(1) : '—'}
@@ -464,19 +467,19 @@ export const MarketOverviewView: React.FC<MarketOverviewViewProps> = ({
             <PlotlyChart
               height={295}
               onClickPoint={(pt) => {
-                if (pt?.label && pt.label !== 'NSE UNIVERSE') onSelectSymbol(pt.label);
+                if (pt?.label && pt.label !== 'GLOBAL & NSE UNIVERSE') onSelectSymbol(pt.label);
               }}
               data={[
                 {
                   type: 'treemap',
-                  labels: ['NSE UNIVERSE', ...heatmapRows.map((r) => r.symbol)],
-                  parents: ['', ...heatmapRows.map(() => 'NSE UNIVERSE')],
+                  labels: ['GLOBAL & NSE UNIVERSE', ...heatmapRows.map((r) => r.symbol)],
+                  parents: ['', ...heatmapRows.map(() => 'GLOBAL & NSE UNIVERSE')],
                   values: [0, ...heatmapRows.map((r) => Math.max(r.turnoverCr ?? 10, 10))],
                   text: [
                     '',
                     ...heatmapRows.map(
                       (r) =>
-                        `${r.sector}<br>₹${r.close?.toFixed(1)} · ${r.dayReturnPct >= 0 ? '+' : ''}${r.dayReturnPct}%<br>Liq ${r.liquidityScore.toFixed(1)}`
+                        `${r.exchange ?? 'NSE'} · ${r.sector}<br>${currencySymbol(r.currency)}${r.close?.toFixed(1)} · ${r.dayReturnPct >= 0 ? '+' : ''}${r.dayReturnPct}%<br>Liq ${r.liquidityScore.toFixed(1)}`
                     ),
                   ],
                   textinfo: 'label+text',
@@ -504,7 +507,7 @@ export const MarketOverviewView: React.FC<MarketOverviewViewProps> = ({
                     cmax: treemapMode === 'stress' ? 80 : 3.5,
                     line: { width: 1, color: '#04070c' },
                   },
-                  hovertemplate: '<b>%{label}</b><br>%{text}<br>Turnover: ₹%{value:.1f} Cr<extra></extra>',
+                  hovertemplate: '<b>%{label}</b><br>%{text}<extra></extra>',
                 },
               ]}
               layout={{ margin: { l: 4, r: 4, t: 4, b: 4 } }}
@@ -549,12 +552,17 @@ export const MarketOverviewView: React.FC<MarketOverviewViewProps> = ({
                         onClick={() => onSelectSymbol(r.symbol)}
                         className="hover:bg-[#0e1724] cursor-pointer"
                       >
-                        <td className="py-1 px-2 font-semibold text-slate-100">{r.symbol}</td>
+                        <td className="py-1 px-2 font-semibold text-slate-100">
+                          {r.symbol}
+                          {r.currency && r.currency !== 'INR' && (
+                            <span className="ml-1 text-[9px] text-sky-400 font-normal">{r.exchange ?? 'USD'}</span>
+                          )}
+                        </td>
                         <td className="py-1 px-2 text-center">
                           <SparklineSvg values={closes} positive={netPositive} />
                         </td>
                         <td className="py-1 px-2 text-right text-slate-200">
-                          {r.close != null ? r.close.toFixed(2) : '—'}
+                          {r.close != null ? formatMoney(r.close, r.currency) : '—'}
                         </td>
                         <td className={`py-1 px-2 text-right ${(r.dayReturnPct ?? 0) >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
                           {r.dayReturnPct >= 0 ? `+${r.dayReturnPct.toFixed(2)}` : r.dayReturnPct.toFixed(2)}%
@@ -833,7 +841,7 @@ export const MarketOverviewView: React.FC<MarketOverviewViewProps> = ({
           </div>
           <div className="px-3 py-1.5">
             <div className="text-[9px] text-slate-500 uppercase">Active Equities</div>
-            <div className="text-sm font-semibold text-emerald-400">{summary.securitiesAnalysed} NSE</div>
+            <div className="text-sm font-semibold text-emerald-400">{summary.securitiesAnalysed} Tracked</div>
           </div>
           <div className="px-3 py-1.5">
             <div className="text-[9px] text-slate-500 uppercase">Deteriorating (&ge;50)</div>

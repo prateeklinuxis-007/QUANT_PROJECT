@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { apiGet } from '../api';
+import { apiGet, formatMoney } from '../api';
 import { DataTable } from '../components/DataTable';
 import { PlotlyChart } from '../components/PlotlyChart';
 import { TerminalPanel } from '../components/TerminalPanel';
@@ -43,7 +43,7 @@ export const CrossStockView: React.FC<CrossStockViewProps> = ({ universe, onSele
       <div className="bg-[#101622] border border-[#1e293b] p-3 space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
           <span className="text-slate-300 font-medium">
-            Select Comparison Basket (2–10 NSE Equities):
+            Select Comparison Basket (2–10 Global / NSE Equities):
           </span>
           <div className="flex items-center gap-2">
             <span className="text-slate-400">Correlation / Time-Series Metric:</span>
@@ -108,7 +108,7 @@ export const CrossStockView: React.FC<CrossStockViewProps> = ({ universe, onSele
           />
         </TerminalPanel>
 
-        <TerminalPanel title="Risk vs Liquidity Scatter Across Full NSE Universe" subtitle="20d Realised Volatility (%) vs Liquidity Score (color = 1–5d Stress Prob)">
+        <TerminalPanel title="Risk vs Liquidity Scatter Across Full Universe" subtitle="20d Realised Volatility (%) vs Liquidity Score (color = 1–5d Stress Prob)">
           <PlotlyChart
             height={290}
             data={[
@@ -164,8 +164,18 @@ export const CrossStockView: React.FC<CrossStockViewProps> = ({ universe, onSele
           onRowClick={(r: any) => onSelectSymbol(r.symbol)}
           initialSortKey="liquidityScore"
           columns={[
-            { key: 'symbol', label: 'Symbol', sortValue: (r: any) => r.symbol, render: (r: any) => <span className="font-mono font-semibold text-slate-100">{r.symbol}</span> },
-            { key: 'close', label: 'Close', align: 'right', sortValue: (r: any) => r.close, render: (r: any) => r.close.toFixed(2) },
+            {
+              key: 'symbol',
+              label: 'Symbol',
+              sortValue: (r: any) => r.symbol,
+              render: (r: any) => (
+                <span>
+                  <span className="font-mono font-semibold text-slate-100">{r.symbol}</span>
+                  <span className="ml-1.5 text-[10px] text-sky-400">{r.exchange ?? 'NSE'}</span>
+                </span>
+              ),
+            },
+            { key: 'close', label: 'Close', align: 'right', sortValue: (r: any) => r.close, render: (r: any) => formatMoney(r.close, r.currency) },
             { key: 'liquidityScore', label: 'Liq Score', align: 'right', sortValue: (r: any) => r.liquidityScore, render: (r: any) => r.liquidityScore.toFixed(1) },
             { key: 'realisedVol20Pct', label: 'RV 20d %', align: 'right', sortValue: (r: any) => r.realisedVol20Pct, render: (r: any) => `${r.realisedVol20Pct}%` },
             { key: 'garchVolPct', label: 'GARCH %', align: 'right', sortValue: (r: any) => r.garchVolPct, render: (r: any) => `${r.garchVolPct}%` },

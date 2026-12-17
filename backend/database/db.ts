@@ -8,10 +8,38 @@ if (!fs.existsSync(DATA_DIR)) {
 }
 
 const DB_PATH = path.join(DATA_DIR, 'slit.db');
-export const db = new Database(DB_PATH);
 
-db.pragma('journal_mode = WAL');
-db.pragma('synchronous = NORMAL');
+function openHealthyDatabase(): Database.Database {
+  const tryOpen = () => {
+    const conn = new Database(DB_PATH);
+    conn.pragma('journal_mode = WAL');
+    conn.pragma('synchronous = NORMAL');
+    return conn;
+  };
+
+  let conn = tryOpen();
+  try {
+    const check = conn.pragma('quick_check', { simple: true });
+    if (check !== 'ok') {
+      throw new Error(`SQLite quick_check returned: ${String(check)}`);
+    }
+  } catch (err) {
+    console.warn('SQLite cache database malformed — rebuilding fresh local market DB:', err);
+    try {
+      conn.close();
+    } catch {
+      // Ignore close errors
+    }
+    for (const suffix of ['', '-wal', '-shm']) {
+      const target = `${DB_PATH}${suffix}`;
+      if (fs.existsSync(target)) fs.unlinkSync(target);
+    }
+    conn = tryOpen();
+  }
+  return conn;
+}
+
+export const db = openHealthyDatabase();
 
 export function initDatabase(): void {
   db.exec(`
@@ -20,9 +48,23 @@ export function initDatabase(): void {
       yahoo_symbol TEXT NOT NULL,
       company_name TEXT NOT NULL,
       sector TEXT NOT NULL,
+      exchange TEXT NOT NULL DEFAULT 'NSE',
+      currency TEXT NOT NULL DEFAULT 'INR',
       is_benchmark INTEGER NOT NULL DEFAULT 0,
       inclusion_reason TEXT NOT NULL
     );
+  `);
+
+  const secCols = db.prepare(`PRAGMA table_info(securities)`).all() as Array<{ name: string }>;
+  const secColNames = new Set(secCols.map((c) => c.name));
+  if (!secColNames.has('exchange')) {
+    db.exec(`ALTER TABLE securities ADD COLUMN exchange TEXT NOT NULL DEFAULT 'NSE'`);
+  }
+  if (!secColNames.has('currency')) {
+    db.exec(`ALTER TABLE securities ADD COLUMN currency TEXT NOT NULL DEFAULT 'INR'`);
+  }
+
+  db.exec(`
 
     CREATE TABLE IF NOT EXISTS observations (
       symbol TEXT NOT NULL,

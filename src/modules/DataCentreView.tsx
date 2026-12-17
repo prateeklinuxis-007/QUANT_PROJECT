@@ -22,19 +22,22 @@ export const DataCentreView: React.FC<DataCentreViewProps> = ({
 
   // 1. AI Autonomous Scraper
   const [aiInstruction, setAiInstruction] = useState(
-    'Find Trent (TRENT) and Dixon Technologies (DIXON) on NSE, ingest 2Y daily data, compute Liquidity & GARCH models, and summarize latest Google News headlines.'
+    'Find Microsoft (MSFT), Alphabet (GOOGL), and Trent (TRENT), ingest 2Y daily data, compute Liquidity & GARCH models, and summarize latest news headlines.'
   );
   const [aiResult, setAiResult] = useState<any>(null);
 
-  // 2. Live NSE Ticker Search & Add
+  // 2. Live Global + India Ticker Search & Add
   const [searchQuery, setSearchQuery] = useState('');
+  const [searchScope, setSearchScope] = useState<'all' | 'india' | 'global'>('all');
   const [searchMatches, setSearchMatches] = useState<any[]>([]);
 
   // 3. Manual Observation Row Form
   const [manualForm, setManualForm] = useState({
     symbol: activeSymbol,
     companyName: '',
-    sector: 'NSE Equity',
+    sector: 'Equity',
+    exchange: 'NSE',
+    currency: 'INR',
     date: new Date().toISOString().slice(0, 10),
     open: 1500,
     high: 1525,
@@ -115,12 +118,12 @@ export const DataCentreView: React.FC<DataCentreViewProps> = ({
     }
   };
 
-  const handleSearchNse = async (e: React.FormEvent) => {
+  const handleSearchEquities = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!searchQuery.trim()) return;
     setBusy(true);
     try {
-      const res = await apiGet(`/api/universe/search?q=${encodeURIComponent(searchQuery)}`);
+      const res = await apiGet(`/api/universe/search?q=${encodeURIComponent(searchQuery)}&scope=${searchScope}`);
       setSearchMatches(res.matches ?? []);
     } catch (err: any) {
       setStatusMsg(`Search error: ${err.message}`);
@@ -131,16 +134,18 @@ export const DataCentreView: React.FC<DataCentreViewProps> = ({
 
   const handleAddMatch = async (m: any) => {
     setBusy(true);
-    setStatusMsg(`Ingesting ${m.yahooSymbol} (${range}) and computing Liquidity, GARCH & HMM...`);
+    setStatusMsg(`Ingesting ${m.yahooSymbol} (${range}, ${m.exchange ?? ''} · ${m.currency ?? ''}) and computing Liquidity, GARCH & HMM...`);
     try {
       const res = await apiPost('/api/universe/add', {
         symbol: m.symbol,
         yahooSymbol: m.yahooSymbol,
         companyName: m.companyName,
         sector: m.sector,
+        exchange: m.exchange,
+        currency: m.currency,
         range,
       });
-      setStatusMsg(`Added ${res.meta.symbol} (${res.recordsInserted} sessions ingested & computed).`);
+      setStatusMsg(`Added ${res.meta.symbol} (${res.meta.exchange}/${res.meta.currency} · ${res.recordsInserted} sessions ingested & computed).`);
       loadStatus();
       onSelectSymbol?.(res.meta.symbol);
       onDataUpdated();
@@ -175,6 +180,8 @@ export const DataCentreView: React.FC<DataCentreViewProps> = ({
         symbol: manualForm.symbol,
         companyName: manualForm.companyName || undefined,
         sector: manualForm.sector || undefined,
+        exchange: manualForm.exchange,
+        currency: manualForm.currency,
         rows: [
           {
             date: manualForm.date,
@@ -303,7 +310,7 @@ export const DataCentreView: React.FC<DataCentreViewProps> = ({
             className="flex items-center gap-1.5 px-2.5 py-1 bg-teal-600/80 hover:bg-teal-500 disabled:opacity-50 text-white font-semibold"
           >
             <RefreshCw className={`w-3 h-3 ${busy ? 'animate-spin' : ''}`} />
-            Sync All Active NSE Equities
+            Sync All Active Equities (Global & NSE)
           </button>
           <label className="flex items-center gap-1.5 px-2.5 py-1 border border-[#162231] hover:border-teal-500 text-slate-200 cursor-pointer">
             <Upload className="w-3 h-3" />
@@ -323,14 +330,14 @@ export const DataCentreView: React.FC<DataCentreViewProps> = ({
         >
           <div className="space-y-2 text-xs">
             <p className="text-[11px] text-slate-400">
-              Describe any NSE companies, sectors, CSV URLs, or news datasets you need. The AI searches trusted NSE (.NS), Google News RSS, or web sources, validates, inserts directly into SQLite, and computes Liquidity/GARCH/HMM models automatically.
+              Describe any Global (NASDAQ/NYSE like MSFT, GOOGL, NVDA) or Indian (NSE/BSE like HAL, TRENT) companies, CSV URLs, or news datasets you need. The AI searches market feeds & Google News RSS, validates OHLCV, inserts into SQLite, and computes Liquidity/GARCH/HMM models automatically.
             </p>
             <div className="flex flex-col sm:flex-row gap-2">
               <textarea
                 rows={2}
                 value={aiInstruction}
                 onChange={(e) => setAiInstruction(e.target.value)}
-                placeholder="e.g. Find Zomato, HAL, and BEL on NSE, ingest 2Y data, and pull recent news..."
+                placeholder="e.g. Find Microsoft (MSFT), Alphabet (GOOGL), and HAL, ingest 2Y data, and pull recent news..."
                 className="flex-1 bg-[#04070c] border border-[#162231] p-2 text-xs font-mono text-slate-100 focus:outline-none focus:border-teal-500"
               />
               <button
@@ -343,9 +350,9 @@ export const DataCentreView: React.FC<DataCentreViewProps> = ({
             </div>
             <div className="flex flex-wrap gap-1.5 text-[10px] font-mono">
               {[
+                'Ingest MSFT, GOOGL, and NVDA 2Y USD data + news',
                 'Add TRENT, DIXON, and ZOMATO 2Y NSE data + news',
                 'Search & ingest Indian Defence PSU stocks HAL and BEL',
-                'Check latest Google News RSS for RELIANCE and ADANIENT',
               ].map((ex) => (
                 <button
                   key={ex}
@@ -371,16 +378,25 @@ export const DataCentreView: React.FC<DataCentreViewProps> = ({
 
         <TerminalPanel
           className="lg:col-span-5"
-          title="Dynamic NSE Search & Add Any Company"
+          title="Dynamic Global & NSE Search & Add Any Company"
           rightControls={<Search className="w-3.5 h-3.5 text-teal-400" />}
         >
           <div className="space-y-2 text-xs font-mono">
-            <form onSubmit={handleSearchNse} className="flex gap-1.5">
+            <form onSubmit={handleSearchEquities} className="flex gap-1.5">
+              <select
+                value={searchScope}
+                onChange={(e) => setSearchScope(e.target.value as any)}
+                className="bg-[#04070c] border border-[#162231] px-1.5 py-1 text-[10px] text-sky-300"
+              >
+                <option value="all">ALL</option>
+                <option value="india">INDIA</option>
+                <option value="global">GLOBAL</option>
+              </select>
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Type any NSE company or ticker (e.g. ZOMATO, HAL, BEL)..."
+                placeholder="Type any company/ticker (e.g. Microsoft, Google, ZOMATO, HAL)..."
                 className="flex-1 bg-[#04070c] border border-[#162231] px-2 py-1 text-slate-100 focus:outline-none focus:border-teal-500"
               />
               <button
@@ -388,20 +404,24 @@ export const DataCentreView: React.FC<DataCentreViewProps> = ({
                 disabled={busy}
                 className="px-2.5 py-1 bg-teal-600/80 hover:bg-teal-500 text-white font-semibold"
               >
-                Search NSE
+                Search
               </button>
             </form>
 
             <div className="max-h-48 overflow-y-auto border border-[#162231] bg-[#04070c] divide-y divide-[#111b27]">
               {searchMatches.length === 0 ? (
                 <div className="p-3 text-[11px] text-slate-500">
-                  Search any Indian listed security (.NS). No fixed universe restriction — add mid-caps, small-caps, or sector leaders dynamically.
+                  Search any Global (NASDAQ/NYSE e.g. MSFT, GOOGL, AAPL) or Indian listed security (.NS/.BO). No fixed universe restriction.
                 </div>
               ) : (
                 searchMatches.map((m) => (
                   <div key={m.yahooSymbol} className="p-1.5 flex items-center justify-between gap-2 text-[11px]">
                     <div className="min-w-0">
-                      <div className="font-semibold text-sky-300">{m.symbol} <span className="text-slate-500">({m.yahooSymbol})</span></div>
+                      <div className="font-semibold text-sky-300 flex items-center gap-1.5">
+                        <span>{m.symbol}</span>
+                        <span className="text-slate-500">({m.yahooSymbol})</span>
+                        <span className="text-[9px] px-1 border border-[#1d344d] text-amber-300">{m.exchange ?? 'NSE'} · {m.currency ?? 'INR'}</span>
+                      </div>
                       <div className="text-[10px] text-slate-400 truncate">{m.companyName} · {m.sector}</div>
                     </div>
                     {m.alreadyInUniverse ? (
@@ -442,6 +462,32 @@ export const DataCentreView: React.FC<DataCentreViewProps> = ({
                 <input type="date" required value={manualForm.date} onChange={(e) => setManualForm({ ...manualForm, date: e.target.value })} className="w-full mt-0.5 bg-[#04070c] border border-[#162231] px-1.5 py-1" />
               </label>
               <label className="block">
+                <span className="text-[10px] text-slate-400">Exchange / Curr</span>
+                <div className="grid grid-cols-2 gap-1 mt-0.5">
+                  <select
+                    value={manualForm.exchange}
+                    onChange={(e) => {
+                      const ex = e.target.value;
+                      setManualForm({ ...manualForm, exchange: ex, currency: ex === 'NSE' || ex === 'BSE' ? 'INR' : 'USD' });
+                    }}
+                    className="bg-[#04070c] border border-[#162231] px-1 py-1 text-[10px]"
+                  >
+                    <option value="NSE">NSE</option>
+                    <option value="BSE">BSE</option>
+                    <option value="NASDAQ">NASDAQ</option>
+                    <option value="NYSE">NYSE</option>
+                  </select>
+                  <select
+                    value={manualForm.currency}
+                    onChange={(e) => setManualForm({ ...manualForm, currency: e.target.value })}
+                    className="bg-[#04070c] border border-[#162231] px-1 py-1 text-[10px]"
+                  >
+                    <option value="INR">INR</option>
+                    <option value="USD">USD</option>
+                  </select>
+                </div>
+              </label>
+              <label className="block">
                 <span className="text-[10px] text-slate-400">Sector (if new)</span>
                 <input type="text" value={manualForm.sector} onChange={(e) => setManualForm({ ...manualForm, sector: e.target.value })} className="w-full mt-0.5 bg-[#04070c] border border-[#162231] px-1.5 py-1" />
               </label>
@@ -465,8 +511,8 @@ export const DataCentreView: React.FC<DataCentreViewProps> = ({
                 <span className="text-[10px] text-slate-400">Volume (Shares)</span>
                 <input type="number" required value={manualForm.volume} onChange={(e) => setManualForm({ ...manualForm, volume: Number(e.target.value) })} className="w-full mt-0.5 bg-[#04070c] border border-[#162231] px-1.5 py-1" />
               </label>
-              <label className="block">
-                <span className="text-[10px] text-slate-400">Delivery % (Opt)</span>
+              <label className="block col-span-3">
+                <span className="text-[10px] text-slate-400">Delivery % (Optional)</span>
                 <input type="number" step="0.01" placeholder="e.g. 54.2" value={manualForm.deliveryPct} onChange={(e) => setManualForm({ ...manualForm, deliveryPct: e.target.value })} className="w-full mt-0.5 bg-[#04070c] border border-[#162231] px-1.5 py-1 text-amber-300" />
               </label>
             </div>
