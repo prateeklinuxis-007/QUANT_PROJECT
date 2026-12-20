@@ -708,18 +708,401 @@ const GEMINI_TOOLS: any[] = [
   },
 ];
 
-export async function runQuantAssistantQuery(params: {
-  question: string;
+const STOPWORDS = new Set([
+  'FIND', 'ADD', 'INGEST', 'PULL', 'FETCH', 'GET', 'LOAD', 'COLLECT', 'SCRAPE', 'DATA', 'DAILY', 'USD', 'INR',
+  'NSE', 'BSE', 'NYSE', 'NASDAQ', 'NEWS', 'HEADLINES', 'LIVE', 'QUOTE', 'QUOTES', 'PRICE', 'PRICES', 'LATEST',
+  'SUMMARIZE', 'SUMMARY', 'COMPUTE', 'MODELS', 'MODEL', 'GARCH', 'HMM', 'LIQUIDITY', 'AND', 'FOR', 'THE', 'WITH',
+  'FROM', 'INTO', 'ABOUT', 'COMPARE', 'AGAINST', 'TEST', 'RUN', 'WHAT', 'HOW', 'WHICH', 'SHOW', 'CHECK', 'ALL',
+  'STOCK', 'STOCKS', 'EQUITY', 'EQUITIES', 'COMPANY', 'COMPANIES', 'MARKET', 'RECENT', 'YEAR', 'YEARS', 'TODAY',
+  'MICROSOFT', 'ALPHABET', 'GOOGLE', 'APPLE', 'NVIDIA', 'AMAZON', 'META', 'TESLA', 'RELIANCE', 'INFOSYS', 'TRENT',
+  'ZOMATO', 'DIXON', 'DEFENCE', 'PSU', 'INDIAN', 'GLOBAL', 'CSV', 'URL', 'HTTP', 'HTTPS', 'PLEASE', 'CAN', 'YOU',
+  'OHLCV', 'RSS', 'VOLATILITY', 'REGIME', 'REGIMES', 'STRESS', 'SCORE', 'SCORES', 'FORECAST', 'ML', 'EVAL', 'DB',
+  'SQLITE', 'DATABASE', 'UPDATE', 'REFRESH', 'SYNC', 'OUR', 'MY', 'THIS', 'THAT', 'NEXT', 'LAST', 'SESSION',
+  'SESSIONS', 'DAYS', 'BEST', 'OUT', 'SAMPLE', 'SPLIT', 'CATALYSTS', 'RISK', 'BARS', 'EMPIRICAL', 'CALIBRATION',
+  'JUMP', 'DIFFUSION', 'MERTON', 'HESTON', 'OU', 'AR', 'MIN', 'MAX', 'AVG', 'STD', 'VAR', 'CVAR', 'ROC', 'AUC',
+]);
+
+const COMPANY_NAME_ALIASES: Array<{ match: RegExp; ticker: string }> = [
+  { match: /\bmicrosoft\b/i, ticker: 'MSFT' },
+  { match: /\balphabet\b|\bgoogle\b/i, ticker: 'GOOGL' },
+  { match: /\bapple\b/i, ticker: 'AAPL' },
+  { match: /\bnvidia\b/i, ticker: 'NVDA' },
+  { match: /\bamazon\b/i, ticker: 'AMZN' },
+  { match: /\bmeta\b|\bfacebook\b/i, ticker: 'META' },
+  { match: /\btesla\b/i, ticker: 'TSLA' },
+  { match: /\breliance\b/i, ticker: 'RELIANCE' },
+  { match: /\binfosys\b/i, ticker: 'INFY' },
+  { match: /\btata consultancy\b|\btcs\b/i, ticker: 'TCS' },
+  { match: /\bhdfc bank\b/i, ticker: 'HDFCBANK' },
+  { match: /\bicici bank\b/i, ticker: 'ICICIBANK' },
+  { match: /\btrent\b/i, ticker: 'TRENT' },
+  { match: /\bzomato\b/i, ticker: 'ZOMATO' },
+  { match: /\bdixon\b/i, ticker: 'DIXON' },
+  { match: /\bhindustan aeronautics\b|\bhal\b/i, ticker: 'HAL' },
+  { match: /\bbharat electronics\b|\bbel\b/i, ticker: 'BEL' },
+];
+
+function extractTargetsFromInstruction(text: string): {
+  symbols: string[];
+  urls: string[];
+  range: '1y' | '2y' | '5y';
+  wantsNews: boolean;
+  wantsIngest: boolean;
+  wantsQuote: boolean;
+} {
+  const urls = Array.from(new Set(text.match(/https?:\/\/[^\s"'<>]+/gi) ?? [])).slice(0, 3);
+  const syms = new Set<string>();
+
+  for (const a of COMPANY_NAME_ALIASES) {
+    if (a.match.test(text)) syms.add(a.ticker);
+  }
+
+  // Capture explicit ticker-like uppercase tokens (2-12 chars) and parenthesized tickers e.g. (MSFT)
+  for (const m of text.matchAll(/\(([A-Za-z0-9._-]{1,12})\)/g)) {
+    const tok = m[1].toUpperCase().replace(/\.(NS|BO)$/i, '');
+    if (tok && !STOPWORDS.has(tok) && !/^\d+[YMD]$/.test(tok)) syms.add(tok);
+  }
+  for (const m of text.matchAll(/\b([A-Z][A-Z0-9]{1,14}(?:\.(?:NS|BO))?)\b/g)) {
+    const raw = m[1].toUpperCase();
+    const clean = raw.replace(/\.(NS|BO)$/i, '');
+    if (clean && !STOPWORDS.has(clean) && !/^\d+[YMD]$/.test(clean) && !['OK', 'AI', 'US', 'UK', 'EU', 'IN', 'PE', 'PB', 'EPS'].includes(clean)) {
+      syms.add(raw);
+    }
+  }
+
+  const range: '1y' | '2y' | '5y' = /\b5\s*y|\b5\s*year/i.test(text)
+    ? '5y'
+    : /\b1\s*y|\b1\s*year/i.test(text)
+    ? '1y'
+    : '2y';
+
+  const wantsNews = /news|headline|rss|catalyst|article|press/i.test(text);
+  const wantsIngest = /ingest|add|collect|scrape|fetch|load|pull|find|search|download|sync|store|db|database/i.test(text);
+  const wantsQuote = /live|quote|intraday|spot|price|current|5m|bar/i.test(text);
+
+  return { symbols: Array.from(syms).slice(0, 6), urls, range, wantsNews, wantsIngest, wantsQuote };
+}
+
+export async function runDeterministicWebCollector(params: {
+  instruction: string;
   activeSymbol?: string;
-  history?: Array<{ role: 'user' | 'assistant'; text: string }>;
+  fallbackReason?: string;
 }): Promise<{
   answer: string;
   toolsCalled: Array<{ name: string; args: Record<string, any>; resultSummary: string }>;
   ingestedSymbols: string[];
+  mode: 'live_deterministic';
+  collectedData: {
+    quotes: any[];
+    news: any[];
+    scrapedPages: any[];
+    ingested: any[];
+  };
 }> {
-  const ai = getAiClient();
+  const { instruction, activeSymbol = 'RELIANCE', fallbackReason } = params;
+  const parsed = extractTargetsFromInstruction(instruction);
+  // Only fall back to activeSymbol when no URLs were requested and user isn't asking to ingest an unrecognized ticker
+  const symbolsToProcess =
+    parsed.symbols.length > 0
+      ? parsed.symbols
+      : parsed.urls.length > 0 || parsed.wantsIngest
+      ? []
+      : [activeSymbol.toUpperCase()];
+  const toolsCalled: Array<{ name: string; args: Record<string, any>; resultSummary: string }> = [];
+  const ingestedSymbols: string[] = [];
+  const collectedData: { quotes: any[]; news: any[]; scrapedPages: any[]; ingested: any[] } = {
+    quotes: [],
+    news: [],
+    scrapedPages: [],
+    ingested: [],
+  };
+
+  const lines: string[] = [];
+  lines.push(
+    fallbackReason
+      ? `Mode: Live Deterministic Web Collector (AI quota/key unavailable: ${fallbackReason.slice(0, 90)})`
+      : 'Mode: Live Deterministic Web Collector (Direct Live Yahoo + Google News RSS + Public Web/CSV Scraper)'
+  );
+  lines.push('');
+
+  // 1. Scrape any URLs supplied by user
+  for (const url of parsed.urls) {
+    try {
+      const out = await executeAgentToolAsync('scrape_url_financial_data', { url, autoIngestCsv: true });
+      toolsCalled.push({ name: 'scrape_url_financial_data', args: { url }, resultSummary: JSON.stringify(out).slice(0, 220) });
+      collectedData.scrapedPages.push(out);
+      if (out.autoIngested?.symbolsAffected?.length) {
+        for (const s of out.autoIngested.symbolsAffected) ingestedSymbols.push(s);
+        lines.push(`• Web CSV Ingested from ${url}: ${out.autoIngested.recordsUpserted} rows (${out.autoIngested.symbolsAffected.join(', ')})`);
+      } else {
+        lines.push(`• Web Page Collected (${url}): ${out.contentType}, ${out.excerptText?.length ?? 0} chars extracted.`);
+      }
+    } catch (err: any) {
+      lines.push(`• Web Scrape Failed (${url}): ${err?.message ?? String(err)}`);
+    }
+  }
+
+  // 2. For each requested symbol: resolve via live Yahoo search, ingest OHLCV if missing/requested, pull live quote & news
+  const universeSet = new Set(getActiveUniverse().map((u) => u.symbol));
+  for (const rawSym of symbolsToProcess) {
+    const cleanSym = rawSym.toUpperCase().replace(/\.(NS|BO)$/i, '');
+    let yahooHint: string | undefined = rawSym.includes('.') ? rawSym : undefined;
+    let foundMeta: any = null;
+
+    if (!universeSet.has(cleanSym)) {
+      try {
+        const searchOut = await executeAgentToolAsync('search_equities', { query: rawSym, marketScope: 'all' });
+        toolsCalled.push({ name: 'search_equities', args: { query: rawSym }, resultSummary: JSON.stringify(searchOut).slice(0, 220) });
+        const matches: any[] = searchOut?.matches ?? [];
+        foundMeta =
+          matches.find((m) => m.symbol === cleanSym || m.yahooSymbol === rawSym) ??
+          matches[0] ??
+          null;
+        if (foundMeta) yahooHint = foundMeta.yahooSymbol;
+      } catch (err: any) {
+        lines.push(`• Search failed for ${rawSym}: ${err?.message ?? String(err)}`);
+      }
+    }
+
+    const shouldIngest = !universeSet.has(cleanSym) || parsed.wantsIngest;
+    if (shouldIngest && parsed.symbols.length > 0) {
+      try {
+        const ing = await executeAgentToolAsync('ingest_equity_symbols', {
+          symbols: [foundMeta?.symbol ?? cleanSym],
+          yahooSymbol: yahooHint,
+          companyName: foundMeta?.companyName,
+          sector: foundMeta?.sector,
+          range: parsed.range,
+        });
+        toolsCalled.push({
+          name: 'ingest_equity_symbols',
+          args: { symbols: [foundMeta?.symbol ?? cleanSym], range: parsed.range },
+          resultSummary: JSON.stringify(ing).slice(0, 220),
+        });
+        const r = ing?.results?.[0];
+        if (r?.status === 'ingested_and_computed') {
+          ingestedSymbols.push(r.symbol);
+          collectedData.ingested.push(r);
+          universeSet.add(r.symbol);
+          lines.push(
+            `• Ingested ${r.symbol} (${r.yahooSymbol} · ${r.exchange ?? ''}/${r.currency ?? ''}): ${r.recordsInserted} daily sessions (${parsed.range}). Liquidity, GARCH(1,1) & HMM recomputed.`
+          );
+        } else if (r?.error) {
+          lines.push(`• Ingest failed for ${rawSym}: ${r.error}`);
+        }
+      } catch (err: any) {
+        lines.push(`• Ingest error for ${rawSym}: ${err?.message ?? String(err)}`);
+      }
+    }
+
+    // Live quote
+    try {
+      const q = await executeAgentToolAsync('get_live_intraday_quote', {
+        symbol: foundMeta?.symbol ?? cleanSym,
+        yahooSymbol: yahooHint,
+        interval: '5m',
+      });
+      toolsCalled.push({
+        name: 'get_live_intraday_quote',
+        args: { symbol: foundMeta?.symbol ?? cleanSym },
+        resultSummary: JSON.stringify(q).slice(0, 220),
+      });
+      collectedData.quotes.push(q);
+      const cSign = q.currency === 'USD' ? '$' : q.currency === 'INR' ? '₹' : `${q.currency} `;
+      lines.push(
+        `• Live Quote ${q.symbol} (${q.exchange}): ${cSign}${Number(q.regularMarketPrice).toFixed(2)} (${q.changePct >= 0 ? '+' : ''}${Number(q.changePct).toFixed(2)}%) · Day Vol: ${Number(q.dayVolume ?? 0).toLocaleString()} · State: ${q.marketState}`
+      );
+    } catch {
+      // Skip silently if ticker doesn't resolve live quote
+    }
+
+    // News RSS
+    if (parsed.wantsNews || parsed.urls.length === 0) {
+      try {
+        const newsOut = await executeAgentToolAsync('fetch_equity_news_rss', { query: `${foundMeta?.companyName ?? cleanSym} stock` });
+        toolsCalled.push({ name: 'fetch_equity_news_rss', args: { query: cleanSym }, resultSummary: `items=${newsOut?.count ?? 0}` });
+        const topNews = (newsOut?.items ?? []).slice(0, 3);
+        for (const item of topNews) collectedData.news.push({ symbol: cleanSym, ...item });
+        if (topNews.length > 0) {
+          lines.push(`  Headlines (${cleanSym}):`);
+          for (const n of topNews) {
+            const cleanTitle = String(n.title ?? '')
+              .replace(/&amp;/g, '&')
+              .replace(/&#39;/g, "'")
+              .replace(/&quot;/g, '"')
+              .replace(/&lt;/g, '<')
+              .replace(/&gt;/g, '>');
+            lines.push(`  - ${cleanTitle} (${n.source}${n.pubDate ? ` · ${String(n.pubDate).slice(0, 16)}` : ''})`);
+          }
+        }
+      } catch {
+        // News RSS optional
+      }
+    }
+  }
+
+  lines.push('');
+  lines.push('Data Honesty Note: Yahoo Finance provides live/EOD OHLCV and intraday quotes; exact exchange turnover is estimated as Close × Volume and NSE delivery % is unavailable unless you upload Bhavcopy CSV.');
+
+  return {
+    answer: lines.join('\n'),
+    toolsCalled,
+    ingestedSymbols: Array.from(new Set(ingestedSymbols)),
+    mode: 'live_deterministic',
+    collectedData,
+  };
+}
+
+async function runDeterministicAssistantFallback(params: {
+  question: string;
+  activeSymbol: string;
+  fallbackReason: string;
+}): Promise<{
+  answer: string;
+  toolsCalled: Array<{ name: string; args: Record<string, any>; resultSummary: string }>;
+  ingestedSymbols: string[];
+  mode: 'live_deterministic';
+}> {
+  const { question, activeSymbol, fallbackReason } = params;
+  const qLower = question.toLowerCase();
+  const parsed = extractTargetsFromInstruction(question);
+  const sym = (parsed.symbols[0] ?? activeSymbol).toUpperCase().replace(/\.(NS|BO)$/i, '');
+
+  // If user is asking to add/ingest/scrape/find stocks or URLs, use the full live web collector
+  if (parsed.urls.length > 0 || (parsed.wantsIngest && parsed.symbols.length > 0)) {
+    const col = await runDeterministicWebCollector({ instruction: question, activeSymbol, fallbackReason });
+    return { answer: col.answer, toolsCalled: col.toolsCalled, ingestedSymbols: col.ingestedSymbols, mode: 'live_deterministic' };
+  }
+
+  const toolsCalled: Array<{ name: string; args: Record<string, any>; resultSummary: string }> = [];
+  const sections: string[] = [
+    `Mode: Live Deterministic Quant Engine (AI quota/key unavailable: ${fallbackReason.slice(0, 80)})`,
+    '',
+  ];
+
+  // Check ML evaluation query
+  if (/ml|model|auc|best|evaluat|brier|accuracy|f1|logistic|forest|xgboost|gbdt/i.test(qLower)) {
+    const ev = executeDeterministicQuantTool('get_model_evaluation_comparison', { horizon: /medium|6.*20/i.test(qLower) ? 'medium' : 'short' });
+    toolsCalled.push({ name: 'get_model_evaluation_comparison', args: { horizon: /medium|6.*20/i.test(qLower) ? 'medium' : 'short' }, resultSummary: `${ev.results?.length ?? 0} model runs` });
+    const sorted = [...(ev.results ?? [])].filter((r: any) => r.featureSet === 'combined').sort((a: any, b: any) => b.rocAuc - a.rocAuc);
+    sections.push(`Chronological Out-of-Sample Test Results (${/medium|6.*20/i.test(qLower) ? '6–20d' : '1–5d'} · Combined Features):`);
+    for (const r of sorted) {
+      sections.push(`• ${r.modelName}: ROC-AUC=${r.rocAuc}, PR-AUC=${r.prAuc}, Brier=${r.brierScore}, Precision=${(r.precision * 100).toFixed(1)}%, Recall=${(r.recall * 100).toFixed(1)}%`);
+    }
+    sections.push('Open Model Eval → Custom ML Lab to tune features, horizon, split, purge gap, and hyperparameters interactively.');
+  }
+
+  // Check cross-stock compare
+  if (parsed.symbols.length >= 2 && /compar|vs|versus|against/i.test(qLower)) {
+    const cmp = executeDeterministicQuantTool('compare_cross_stock', { symbols: parsed.symbols });
+    toolsCalled.push({ name: 'compare_cross_stock', args: { symbols: parsed.symbols }, resultSummary: JSON.stringify(cmp).slice(0, 220) });
+    sections.push('Cross-Stock Snapshot:');
+    for (const item of cmp.compared ?? []) {
+      if (item.error) sections.push(`• ${item.symbol}: ${item.error}`);
+      else {
+        const cSign = item.currency === 'USD' ? '$' : '₹';
+        sections.push(`• ${item.symbol} (${item.exchange}): Close=${cSign}${item.close}, Liquidity Score=${item.liquidityScore}/100, 20d Vol=${item.realisedVol20Pct}%, Amihud Z=${item.amihudZ}`);
+      }
+    }
+  }
+
+  // Check stochastic calibration
+  if (/ornstein|uhlenbeck|\bou\b|heston|jump|diffusion|merton|stochastic|jarque|var|cvar/i.test(qLower)) {
+    const st = executeDeterministicQuantTool('run_stochastic_calibration', { symbol: sym });
+    toolsCalled.push({ name: 'run_stochastic_calibration', args: { symbol: sym }, resultSummary: JSON.stringify(st).slice(0, 220) });
+    if (st.error) {
+      sections.push(`• Stochastic Calibration (${sym}): ${st.error}`);
+    } else {
+      sections.push(`Stochastic Calibration (${sym}):`);
+      if (st.ouCalibrationLiquidity) {
+        sections.push(`• OU (Liquidity Score): κ=${st.ouCalibrationLiquidity.kappa}, θ=${st.ouCalibrationLiquidity.theta}, σ=${st.ouCalibrationLiquidity.sigma}, half-life=${st.ouCalibrationLiquidity.halfLifeDays}d, R²=${st.ouCalibrationLiquidity.rSquared}`);
+      }
+      if (st.empiricalMoments) {
+        sections.push(`• Empirical Moments: Annual Vol=${(st.empiricalMoments.sigmaAnnual * 100).toFixed(2)}%, Skew=${st.empiricalMoments.skewness}, Excess Kurtosis=${st.empiricalMoments.excessKurtosis}, JB=${st.empiricalMoments.jarqueBeraStat}, 1d VaR95=${st.empiricalMoments.oneDayVar95.empiricalPct}%`);
+      }
+      if (st.mertonJumpDiffusionMetrics) {
+        sections.push(`• Merton Jump-Diffusion (60d): P5=${st.mertonJumpDiffusionMetrics.p5Price}, Median=${st.mertonJumpDiffusionMetrics.medianPrice}, P95=${st.mertonJumpDiffusionMetrics.p95Price}, CVaR95=${st.mertonJumpDiffusionMetrics.cvar95Pct}%`);
+      }
+    }
+  }
+
+  // Check 20-session window comparison
+  if (/previous|window|last\s+\d+|compare.*session/i.test(qLower)) {
+    const w = executeDeterministicQuantTool('compare_session_windows', { symbol: sym, windowDays: 20 });
+    toolsCalled.push({ name: 'compare_session_windows', args: { symbol: sym, windowDays: 20 }, resultSummary: JSON.stringify(w).slice(0, 220) });
+    if (!w.error) {
+      sections.push(`20-Session Window Comparison (${sym}):`);
+      sections.push(`• Recent (${w.recentPeriod}): Avg Liq Score=${w.recentAvg.liquidityScore}, Vol20=${w.recentAvg.realisedVol20Pct}%, RelVol=${w.recentAvg.relVolume20}`);
+      sections.push(`• Prior (${w.priorPeriod}): Avg Liq Score=${w.priorAvg.liquidityScore}, Vol20=${w.priorAvg.realisedVol20Pct}%, RelVol=${w.priorAvg.relVolume20}`);
+    }
+  }
+
+  // Default: Liquidity + Live Quote + GARCH + News if requested
+  if (parsed.wantsQuote || toolsCalled.length === 0) {
+    try {
+      const q = await executeAgentToolAsync('get_live_intraday_quote', { symbol: sym, interval: '5m' });
+      toolsCalled.push({ name: 'get_live_intraday_quote', args: { symbol: sym }, resultSummary: JSON.stringify(q).slice(0, 220) });
+      const cSign = q.currency === 'USD' ? '$' : '₹';
+      sections.push(`Live Quote (${q.symbol} · ${q.exchange}): ${cSign}${Number(q.regularMarketPrice).toFixed(2)} (${q.changePct >= 0 ? '+' : ''}${Number(q.changePct).toFixed(2)}%) · Day Vol: ${Number(q.dayVolume ?? 0).toLocaleString()} · State: ${q.marketState}`);
+    } catch {
+      // Ignore if symbol not resolvable
+    }
+  }
+
+  if (toolsCalled.length === 0 || /liquidity|risk|score|amihud|garch|vol|regime|summary/i.test(qLower)) {
+    const liq = executeDeterministicQuantTool('get_stock_liquidity_summary', { symbol: sym });
+    toolsCalled.push({ name: 'get_stock_liquidity_summary', args: { symbol: sym }, resultSummary: JSON.stringify(liq).slice(0, 220) });
+    if (!liq.error) {
+      const cSign = liq.currency === 'USD' ? '$' : '₹';
+      sections.push(`Liquidity Summary (${liq.symbol} as of ${liq.latestDate}): Close=${cSign}${liq.closePrice}, Score=${liq.liquidityScore}/100 (${liq.liquidityCategory}), RelVol20=${liq.relVolume20}, AmihudZ=${liq.amihudZ}, Vol20=${liq.realisedVol20AnnualPct}%, GARCH=${liq.garchVolAnnualPct}%.`);
+      sections.push(`Caveat: ${liq.dataLimitations}`);
+    } else {
+      sections.push(liq.error);
+    }
+  }
+
+  if (parsed.wantsNews) {
+    const n = await executeAgentToolAsync('fetch_equity_news_rss', { query: `${sym} stock` });
+    toolsCalled.push({ name: 'fetch_equity_news_rss', args: { query: sym }, resultSummary: `items=${n?.count ?? 0}` });
+    sections.push(`Latest News (${sym}):`);
+    for (const item of (n.items ?? []).slice(0, 5)) {
+      sections.push(`• ${item.title} (${item.source})`);
+    }
+  }
+
+  return {
+    answer: sections.join('\n'),
+    toolsCalled,
+    ingestedSymbols: [],
+    mode: 'live_deterministic',
+  };
+}
+
+export async function runQuantAssistantQuery(params: {
+  question: string;
+  activeSymbol?: string;
+  history?: Array<{ role: 'user' | 'assistant'; text: string }>;
+  skipFallback?: boolean;
+}): Promise<{
+  answer: string;
+  toolsCalled: Array<{ name: string; args: Record<string, any>; resultSummary: string }>;
+  ingestedSymbols: string[];
+  mode?: 'ai' | 'live_deterministic';
+}> {
+  let ai: GoogleGenAI;
+  try {
+    ai = getAiClient();
+  } catch (err: any) {
+    if (params.skipFallback) throw err;
+    return runDeterministicAssistantFallback({
+      question: params.question,
+      activeSymbol: params.activeSymbol ?? 'RELIANCE',
+      fallbackReason: err?.message ?? 'Missing API key',
+    });
+  }
+
   const settings = getSettings();
-  const systemInstruction = `You are the Quantitative Research & Autonomous Market Acquisition Agent inside the Stochastic Liquidity Intelligence Terminal (SLIT), covering both Indian (NSE/BSE) and Global (NASDAQ/NYSE e.g. GOOGL, MSFT, AAPL, NVDA) equities.
+  const systemInstruction = `You are the Quantitative Research & Autonomous Market Acquisition Agent inside Syantex Markets, covering both Indian (NSE/BSE) and Global (NASDAQ/NYSE e.g. GOOGL, MSFT, AAPL, NVDA) equities.
 Strict Rules:
 1. You can discover and ingest ANY global or Indian company using search_equities + ingest_equity_symbols, fetch real-time intraday market quotes via get_live_intraday_quote, run stochastic/OU/Jump-Diffusion/Heston calibration via run_stochastic_calibration, pull live news via fetch_equity_news_rss, scrape permitted CSV/web URLs via scrape_url_financial_data, or search live context via google_search.
 2. Always invoke deterministic backend tools BEFORE quoting any price, currency, liquidity score, GARCH parameter, VaR/CVaR, or evaluation metric. Never invent figures.
@@ -747,88 +1130,120 @@ Strict Rules:
     },
   ];
 
-  let interaction = await createInteractionWithRetry(ai, {
-    model: 'gemini-4-hydrogen',
-    input: historyPayload.length === 1 ? params.question : historyPayload,
-    system_instruction: systemInstruction,
-    tools: GEMINI_TOOLS,
-    generation_config: { thinking_level: 'low' },
-    store: false,
-  });
-
-  for (let round = 0; round < 6; round++) {
-    const calls = (interaction.steps ?? []).filter(
-      (s): s is Extract<typeof s, { type: 'function_call' }> => s.type === 'function_call'
-    );
-    if (calls.length === 0) break;
-
-    const resultSteps = await Promise.all(
-      calls.map(async (call) => {
-        const args = (call.arguments ?? {}) as Record<string, any>;
-        let output: any;
-        try {
-          output = await executeAgentToolAsync(call.name, args);
-        } catch (toolErr: any) {
-          output = { error: toolErr?.message ?? String(toolErr) };
-        }
-        if ((call.name === 'ingest_equity_symbols' || call.name === 'ingest_nse_symbols') && Array.isArray(output?.results)) {
-          for (const r of output.results) {
-            if (r.status === 'ingested_and_computed') ingestedSymbols.add(r.symbol);
-          }
-        }
-        if (call.name === 'add_manual_observation_row' && output?.symbol) {
-          ingestedSymbols.add(output.symbol);
-        }
-        toolsCalled.push({
-          name: call.name,
-          args,
-          resultSummary: JSON.stringify(output).slice(0, 260),
-        });
-        return {
-          type: 'function_result' as const,
-          call_id: call.id,
-          name: call.name,
-          result: JSON.stringify(output),
-        };
-      })
-    );
-
-    historyPayload = [...historyPayload, ...(interaction.steps ?? []), ...resultSteps];
-    interaction = await createInteractionWithRetry(ai, {
+  try {
+    let interaction = await createInteractionWithRetry(ai, {
       model: 'gemini-4-hydrogen',
-      input: historyPayload,
+      input: historyPayload.length === 1 ? params.question : historyPayload,
       system_instruction: systemInstruction,
       tools: GEMINI_TOOLS,
       generation_config: { thinking_level: 'low' },
       store: false,
     });
-  }
 
-  return {
-    answer: interaction.output_text ?? 'No textual synthesis returned by the model.',
-    toolsCalled,
-    ingestedSymbols: Array.from(ingestedSymbols),
-  };
+    for (let round = 0; round < 6; round++) {
+      const calls = (interaction.steps ?? []).filter(
+        (s): s is Extract<typeof s, { type: 'function_call' }> => s.type === 'function_call'
+      );
+      if (calls.length === 0) break;
+
+      const resultSteps = await Promise.all(
+        calls.map(async (call) => {
+          const args = (call.arguments ?? {}) as Record<string, any>;
+          let output: any;
+          try {
+            output = await executeAgentToolAsync(call.name, args);
+          } catch (toolErr: any) {
+            output = { error: toolErr?.message ?? String(toolErr) };
+          }
+          if ((call.name === 'ingest_equity_symbols' || call.name === 'ingest_nse_symbols') && Array.isArray(output?.results)) {
+            for (const r of output.results) {
+              if (r.status === 'ingested_and_computed') ingestedSymbols.add(r.symbol);
+            }
+          }
+          if (call.name === 'add_manual_observation_row' && output?.symbol) {
+            ingestedSymbols.add(output.symbol);
+          }
+          toolsCalled.push({
+            name: call.name,
+            args,
+            resultSummary: JSON.stringify(output).slice(0, 260),
+          });
+          return {
+            type: 'function_result' as const,
+            call_id: call.id,
+            name: call.name,
+            result: JSON.stringify(output),
+          };
+        })
+      );
+
+      historyPayload = [...historyPayload, ...(interaction.steps ?? []), ...resultSteps];
+      interaction = await createInteractionWithRetry(ai, {
+        model: 'gemini-4-hydrogen',
+        input: historyPayload,
+        system_instruction: systemInstruction,
+        tools: GEMINI_TOOLS,
+        generation_config: { thinking_level: 'low' },
+        store: false,
+      });
+    }
+
+    return {
+      answer: interaction.output_text ?? 'No textual synthesis returned by the model.',
+      toolsCalled,
+      ingestedSymbols: Array.from(ingestedSymbols),
+      mode: 'ai',
+    };
+  } catch (err: any) {
+    if (params.skipFallback) throw err;
+    return runDeterministicAssistantFallback({
+      question: params.question,
+      activeSymbol: params.activeSymbol ?? 'RELIANCE',
+      fallbackReason: err?.message ?? 'AI service error',
+    });
+  }
 }
 
 export async function runAutonomousAiDataScraper(params: {
   instruction: string;
   activeSymbol?: string;
+  directMode?: boolean;
 }): Promise<{
   answer: string;
   toolsCalled: Array<{ name: string; args: Record<string, any>; resultSummary: string }>;
   ingestedSymbols: string[];
+  mode?: 'ai' | 'live_deterministic';
+  collectedData?: any;
 }> {
+  if (params.directMode) {
+    return runDeterministicWebCollector({
+      instruction: params.instruction,
+      activeSymbol: params.activeSymbol,
+    });
+  }
+
   const prompt = `Autonomous Market Data & Research Acquisition Request:
 "${params.instruction}"
 
 Instructions:
 - Identify every Indian (NSE/BSE) or Global (NASDAQ/NYSE, e.g. GOOGL, MSFT, NVDA, AAPL) equity, benchmark, or data URL requested.
-- Use search_equities to confirm exact ticker symbols and then ingest_equity_symbols to pull real historical OHLCV into SQLite and compute Liquidity/GARCH/HMM analytics.
+- Use search_equities to confirm exact ticker symbols and then ingest_equity_symbols to pull real historical OHLCV into the database and compute Liquidity/GARCH/HMM analytics.
 - Also call get_live_intraday_quote when current real-time market price/intraday telemetry is relevant.
 - If a URL is given, call scrape_url_financial_data and extract/ingest any valid OHLCV/Bhavcopy CSV or tabular rows.
 - If news or catalysts are requested, call fetch_equity_news_rss.
 - Finish with a structured summary of ingested symbols, exchanges/currencies, observation counts, live spot price, and data caveats.`;
 
-  return runQuantAssistantQuery({ question: prompt, activeSymbol: params.activeSymbol });
+  try {
+    return await runQuantAssistantQuery({
+      question: prompt,
+      activeSymbol: params.activeSymbol,
+      skipFallback: true,
+    });
+  } catch (err: any) {
+    return runDeterministicWebCollector({
+      instruction: params.instruction,
+      activeSymbol: params.activeSymbol,
+      fallbackReason: err?.message ?? 'AI quota unavailable; executed direct live collector',
+    });
+  }
 }

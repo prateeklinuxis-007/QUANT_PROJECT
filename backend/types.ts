@@ -101,6 +101,7 @@ export interface DailyIndicatorRecord {
   liquidityCategory: LiquidityCategory;
   contributions: ScoreContribution[];
   anomalyScore: number; // Isolation Forest anomaly score [0, 1]
+  isWarmup?: boolean; // True when trailing baseline/lookback windows are still warming up
 }
 
 export interface GarchModelResult {
@@ -146,6 +147,7 @@ export interface RegimeModelResult {
   transitionMatrix: number[][]; // K x K
   stateStats: RegimeStateStat[];
   durationsByState: number[][];
+  insufficientHistory?: boolean;
 }
 
 export type ForecastHorizon = 'short' | 'medium'; // short: 1-5 sessions, medium: 6-20 sessions
@@ -203,6 +205,9 @@ export interface ClassificationMetrics {
   baseRate: number;
   nSamples: number;
   nPositives: number;
+  accuracy?: number;
+  logLoss?: number;
+  mcc?: number;
 }
 
 export interface ModelEvaluationResult {

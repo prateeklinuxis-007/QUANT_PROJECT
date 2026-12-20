@@ -61,9 +61,11 @@ import {
   LIQUIDITY_METHODOLOGY,
 } from './backend/liquidity/engine.ts';
 import {
+  FEATURE_META,
   getAllEvaluations,
   getLatestPredictionsBySymbol,
   getPredictions,
+  runCustomMlExperiment,
   trainAndEvaluatePredictionEngine,
 } from './backend/prediction/mlEngine.ts';
 import { getStoredRegimes } from './backend/regimes/hmm.ts';
@@ -583,7 +585,11 @@ app.post('/api/liquidity/:symbol/custom', (req, res) => {
 app.get('/api/stock/:symbol', (req, res) => {
   const symbol = req.params.symbol.toUpperCase();
   const meta = getActiveUniverse().find((s) => s.symbol === symbol);
-  if (!meta) return res.status(404).json({ error: `Unknown NSE symbol: ${symbol}` });
+  if (!meta) {
+    return res.status(404).json({
+      error: `Symbol "${symbol}" is not in your database yet. Search & add it or use the Automated Web Data Collector to ingest it.`,
+    });
+  }
 
   const observations = getStoredObservations(symbol);
   const indicators = getStoredIndicators(symbol);
@@ -716,11 +722,19 @@ app.post('/api/volatility/:symbol/custom-garch', (req, res) => {
 
 // ---------- 5 & 8. Stochastic Lab & Monte Carlo Lab ----------
 app.post('/api/stochastic/brownian', (req, res) => {
-  res.json(simulateBrownianMotion(req.body));
+  try {
+    res.json(simulateBrownianMotion(req.body ?? {}));
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message ?? 'Invalid Brownian motion parameters' });
+  }
 });
 
 app.post('/api/stochastic/sde', (req, res) => {
-  res.json(simulateGeneralSde(req.body));
+  try {
+    res.json(simulateGeneralSde(req.body ?? {}));
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message ?? 'Invalid SDE simulation parameters' });
+  }
 });
 
 app.get('/api/stochastic/ou-calibrate/:symbol', (req, res) => {
@@ -732,15 +746,27 @@ app.get('/api/stochastic/ou-calibrate/:symbol', (req, res) => {
 });
 
 app.post('/api/stochastic/gbm', (req, res) => {
-  res.json(simulateGbmAndIto(req.body));
+  try {
+    res.json(simulateGbmAndIto(req.body ?? {}));
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message ?? 'Invalid GBM simulation parameters' });
+  }
 });
 
 app.post('/api/stochastic/jump-diffusion', (req, res) => {
-  res.json(simulateJumpDiffusion(req.body));
+  try {
+    res.json(simulateJumpDiffusion(req.body ?? {}));
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message ?? 'Invalid Jump-Diffusion parameters' });
+  }
 });
 
 app.post('/api/stochastic/heston', (req, res) => {
-  res.json(simulateHestonModel(req.body));
+  try {
+    res.json(simulateHestonModel(req.body ?? {}));
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message ?? 'Invalid Heston simulation parameters' });
+  }
 });
 
 app.get('/api/stochastic/empirical/:symbol', (req, res) => {
@@ -750,7 +776,11 @@ app.get('/api/stochastic/empirical/:symbol', (req, res) => {
 });
 
 app.post('/api/montecarlo/run', (req, res) => {
-  res.json(runMonteCarloScenario(req.body));
+  try {
+    res.json(runMonteCarloScenario(req.body ?? {}));
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message ?? 'Invalid Monte Carlo parameters' });
+  }
 });
 
 // ---------- 7. Market Regimes (HMM) ----------
@@ -796,6 +826,19 @@ app.get('/api/evaluation', (req, res) => {
     split,
     evaluations: evals,
   });
+});
+
+app.get('/api/ml/features', (_req, res) => {
+  res.json({ features: FEATURE_META });
+});
+
+app.post('/api/ml/custom-test', requireAuth, (req, res) => {
+  try {
+    const result = runCustomMlExperiment(req.body ?? {});
+    res.json(result);
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message ?? 'Custom ML experiment failed' });
+  }
 });
 
 // ---------- 11. Cross-Stock Quantitative Analysis ----------
@@ -908,8 +951,8 @@ app.get('/api/watchlists', (_req, res) => {
   );
 });
 
-app.post('/api/watchlists', (req, res) => {
-  const { name, description, symbols } = req.body;
+app.post('/api/watchlists', requireAuth, (req, res) => {
+  const { name, description, symbols } = req.body ?? {};
   if (!name) return res.status(400).json({ error: 'Watchlist name required' });
   const id = `wl_${Date.now()}`;
   db.prepare(`INSERT INTO watchlists (id, name, description, symbols_json, created_at) VALUES (?, ?, ?, ?, ?)`).run(
@@ -922,8 +965,8 @@ app.post('/api/watchlists', (req, res) => {
   res.json({ id });
 });
 
-app.put('/api/watchlists/:id', (req, res) => {
-  const { symbols } = req.body;
+app.put('/api/watchlists/:id', requireAuth, (req, res) => {
+  const { symbols } = req.body ?? {};
   db.prepare(`UPDATE watchlists SET symbols_json = ? WHERE id = ?`).run(
     JSON.stringify(symbols ?? []),
     req.params.id
@@ -931,7 +974,7 @@ app.put('/api/watchlists/:id', (req, res) => {
   res.json({ ok: true });
 });
 
-app.delete('/api/watchlists/:id', (req, res) => {
+app.delete('/api/watchlists/:id', requireAuth, (req, res) => {
   db.prepare(`DELETE FROM watchlists WHERE id = ?`).run(req.params.id);
   res.json({ ok: true });
 });
@@ -941,17 +984,17 @@ app.get('/api/alerts', (_req, res) => {
   res.json(getStoredAlerts());
 });
 
-app.post('/api/alerts/:id/ack', (req, res) => {
+app.post('/api/alerts/:id/ack', requireAuth, (req, res) => {
   db.prepare(`UPDATE alerts SET acknowledged = 1 WHERE id = ?`).run(req.params.id);
   res.json({ ok: true });
 });
 
-app.post('/api/alerts/recompute', (_req, res) => {
+app.post('/api/alerts/recompute', requireAuth, (_req, res) => {
   res.json(generateDeterministicAlerts());
 });
 
 // ---------- 14. AI Quantitative Research Assistant ----------
-app.post('/api/assistant/query', async (req, res) => {
+app.post('/api/assistant/query', requireAuth, async (req, res) => {
   const { question, activeSymbol, history } = req.body ?? {};
   if (!question || typeof question !== 'string') {
     return res.status(400).json({ error: 'Question text is required.' });
@@ -966,7 +1009,7 @@ app.post('/api/assistant/query', async (req, res) => {
     const result = await runQuantAssistantQuery({ question, activeSymbol, history: cleanHistory });
     res.json(result);
   } catch (err: any) {
-    res.status(500).json({ error: err?.message ?? 'Gemini assistant call failed.' });
+    res.status(500).json({ error: err?.message ?? 'Assistant query failed.' });
   }
 });
 
@@ -1007,9 +1050,9 @@ app.post('/api/data/ingest', requireAuth, requireAdmin, async (req, res) => {
   }
 });
 
-app.post('/api/data/upload-bhavcopy', async (req, res) => {
+app.post('/api/data/upload-bhavcopy', requireAuth, async (req, res) => {
   try {
-    const { csvText } = req.body;
+    const { csvText } = req.body ?? {};
     if (!csvText || typeof csvText !== 'string') {
       return res.status(400).json({ error: 'csvText string is required' });
     }
@@ -1021,7 +1064,7 @@ app.post('/api/data/upload-bhavcopy', async (req, res) => {
   }
 });
 
-app.post('/api/data/manual', (req, res) => {
+app.post('/api/data/manual', requireAuth, (req, res) => {
   try {
     const { symbol, companyName, sector, exchange, currency, rows } = req.body ?? {};
     if (!symbol || !Array.isArray(rows) || rows.length === 0) {
@@ -1036,7 +1079,7 @@ app.post('/api/data/manual', (req, res) => {
   }
 });
 
-app.post('/api/data/scrape-url', async (req, res) => {
+app.post('/api/data/scrape-url', requireAuth, async (req, res) => {
   try {
     const { url, autoIngestCsv } = req.body ?? {};
     if (!url || typeof url !== 'string') return res.status(400).json({ error: 'url is required' });
@@ -1053,16 +1096,16 @@ app.post('/api/data/scrape-url', async (req, res) => {
   }
 });
 
-app.post('/api/data/ai-acquire', async (req, res) => {
+app.post('/api/data/ai-acquire', requireAuth, async (req, res) => {
   try {
-    const { instruction, activeSymbol } = req.body ?? {};
+    const { instruction, activeSymbol, directMode } = req.body ?? {};
     if (!instruction || typeof instruction !== 'string') {
       return res.status(400).json({ error: 'instruction string is required' });
     }
-    const result = await runAutonomousAiDataScraper({ instruction, activeSymbol });
+    const result = await runAutonomousAiDataScraper({ instruction, activeSymbol, directMode: Boolean(directMode) });
     res.json(result);
   } catch (err: any) {
-    res.status(500).json({ error: err?.message ?? 'AI autonomous acquisition failed' });
+    res.status(500).json({ error: err?.message ?? 'Automated data collection failed' });
   }
 });
 

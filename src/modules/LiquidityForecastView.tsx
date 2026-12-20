@@ -92,7 +92,13 @@ export const LiquidityForecastView: React.FC<LiquidityForecastViewProps> = ({
             <option value="gbdt_xgboost">GBDT / XGBoost-Style</option>
             <option value="random_forest">Random Forest</option>
             <option value="regularised_logistic">Regularised Logistic (L2)</option>
+            <option value="logistic_regression">Logistic Regression</option>
+            <option value="baseline_persistence">Baseline: Persistence</option>
+            <option value="baseline_frequency">Baseline: Base Rate</option>
           </select>
+          <span className="hidden xl:inline text-[10px] text-slate-500">
+            (Tune models in Model Eval → Custom ML Lab)
+          </span>
         </div>
       </div>
 

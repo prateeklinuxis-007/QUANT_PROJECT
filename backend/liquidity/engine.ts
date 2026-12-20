@@ -13,7 +13,7 @@ export const LIQUIDITY_METHODOLOGY = {
   description:
     'Transparent composite liquidity-condition score (0 = normal/deepest historical condition, 100 = severe liquidity stress). Uses strictly trailing 126-session (or expanding >=20-session) z-scores so no future data leaks into historical scores.',
   weights: [
-    { key: 'amihudZ', label: 'Amihud Price-Impact Z-Score', weight: 0.30, rationale: 'Measures price movement per INR 1 Cr traded; primary daily illiquidity proxy.' },
+    { key: 'amihudZ', label: 'Amihud Price-Impact Z-Score', weight: 0.30, rationale: 'Measures absolute return per 1e7 currency units traded (₹1 Cr for INR, $10M for USD); standardized within each stock via trailing z-score.' },
     { key: 'turnoverDetZ', label: 'Turnover Deterioration Z-Score', weight: 0.25, rationale: 'Captures shrinking traded value relative to trailing 20-session baseline.' },
     { key: 'volShockZ', label: 'Realised Volatility Shock Z-Score', weight: 0.20, rationale: 'Elevated short-window volatility widens effective spreads and increases inventory risk.' },
     { key: 'abnormalVolDivZ', label: 'Abnormal Volume Divergence |Z|', weight: 0.15, rationale: 'Both sudden volume droughts and extreme panic spikes signal abnormal market conditions.' },
@@ -28,8 +28,9 @@ export const LIQUIDITY_METHODOLOGY = {
   ],
   caveats: [
     'Daily OHLCV data does not reveal limit order-book depth, bid-ask quotes, or intraday queue position.',
-    'Amihud illiquidity is a coarse daily price-impact proxy; zero-volume days are excluded from its denominator.',
+    'Amihud illiquidity is a coarse daily price-impact proxy scaled per 1e7 currency units (₹1 Cr for INR, $10M for USD); compare Z-scores across currencies instead of raw Amihud.',
     'When NSE Bhavcopy CSV is not uploaded, turnover is estimated as Close * Volume and delivery percentage is marked unavailable.',
+    'Initial warmup rows (until trailing baseline/lookback fills) are flagged with isWarmup and excluded from anomaly-forest calibration and ML training.',
     'Falling volume alone is not treated as poor liquidity unless accompanied by turnover deterioration or elevated price impact.',
   ],
 };
@@ -204,7 +205,7 @@ export function computeLiquidityIndicatorsForSymbol(
         volChanges[i] = (obs[i].volume - obs[i - 1].volume) / obs[i - 1].volume;
       }
     }
-    // Amihud Illiquidity scaled per INR 1 Crore (1e7) traded value
+    // Amihud Illiquidity scaled per 1e7 currency units (₹1 Cr for INR, $10M for USD)
     if (simpleReturns[i] != null && obs[i].turnover > 0) {
       amihuds[i] = (Math.abs(simpleReturns[i]!) / obs[i].turnover) * 1e7;
     }
@@ -313,9 +314,12 @@ export function computeLiquidityIndicatorsForSymbol(
   }
 
   // Compute composite Liquidity Condition Score & Contributions
-  const scores: number[] = new Array(n).fill(25);
+  const warmupCutoff = Math.max(15, baseWin + 5);
+  const scores: number[] = new Array(n).fill(0);
+  const isWarmupArr: boolean[] = new Array(n).fill(false);
   const contribsAll: ScoreContribution[][] = new Array(n).fill([]);
-  const isoVectors: number[][] = [];
+  const activeIsoIndices: number[] = [];
+  const activeIsoVectors: number[][] = [];
 
   for (let i = 0; i < n; i++) {
     const zAmi = amihudZ[i] ?? 0;
@@ -368,26 +372,40 @@ export function computeLiquidityIndicatorsForSymbol(
     ];
 
     const totalWeighted = contributions.reduce((s, c) => s + c.weightedImpact, 0);
-    scores[i] = i < Math.max(15, baseWin + 5) ? 25 : sigmoidScore(totalWeighted);
+    const warmup = i < warmupCutoff;
+    isWarmupArr[i] = warmup;
+    // Neutral midpoint only during warmup; flagged via isWarmup so downstream stats exclude it
+    scores[i] = warmup ? 0 : sigmoidScore(totalWeighted);
     contribsAll[i] = contributions;
 
-    isoVectors.push([
-      zAmi,
-      turnoverChange20[i] ?? 0,
-      abnormalVolZ[i] ?? 0,
-      zVol,
-      Math.abs(simpleReturns[i] ?? 0) * 100,
-    ]);
+    if (!warmup) {
+      activeIsoIndices.push(i);
+      activeIsoVectors.push([
+        zAmi,
+        turnoverChange20[i] ?? 0,
+        abnormalVolZ[i] ?? 0,
+        zVol,
+        Math.abs(simpleReturns[i] ?? 0) * 100,
+      ]);
+    }
   }
 
-  const anomalyScores = computeIsolationForestScores(isoVectors);
+  const anomalyScores = new Array<number>(n).fill(0);
+  const activeAnom = computeIsolationForestScores(activeIsoVectors);
+  for (let k = 0; k < activeIsoIndices.length; k++) {
+    anomalyScores[activeIsoIndices[k]] = activeAnom[k];
+  }
 
   const records: DailyIndicatorRecord[] = [];
   for (let i = 0; i < n; i++) {
-    // Trailing historical percentile of liquidityScore up to i (no look-ahead)
-    const pastScores = scores.slice(Math.max(0, i - 252), i + 1);
-    const belowOrEq = pastScores.filter((s) => s <= scores[i]).length;
-    const pct = pastScores.length > 0 ? Number(((belowOrEq / pastScores.length) * 100).toFixed(1)) : 50;
+    // Trailing historical percentile computed strictly over post-warmup sessions (no look-ahead)
+    let pct = 0;
+    if (!isWarmupArr[i]) {
+      const start = Math.max(warmupCutoff, i - 252);
+      const pastScores = scores.slice(start, i + 1);
+      const belowOrEq = pastScores.filter((s) => s <= scores[i]).length;
+      pct = pastScores.length > 0 ? Number(((belowOrEq / pastScores.length) * 100).toFixed(1)) : 0;
+    }
 
     records.push({
       symbol,
@@ -425,6 +443,7 @@ export function computeLiquidityIndicatorsForSymbol(
       liquidityCategory: classifyLiquidityScore(scores[i]),
       contributions: contribsAll[i],
       anomalyScore: anomalyScores[i],
+      isWarmup: isWarmupArr[i],
     });
   }
 

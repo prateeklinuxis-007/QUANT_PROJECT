@@ -248,7 +248,10 @@ export const MarketOverviewView: React.FC<MarketOverviewViewProps> = ({
     return `₹${r.turnoverCr.toFixed(1)}Cr`;
   };
 
-  const totalTreemapWeight = heatmapRows.reduce((s, r) => s + Math.max(r.turnoverCr ?? 10, 10), 0);
+  const hasMixedCurrencies = new Set(heatmapRows.map((r) => r.currency ?? 'INR')).size > 1;
+  const treemapWeight = (r: any) =>
+    hasMixedCurrencies ? Math.max(r.liquidityScore ?? 20, 20) : Math.max(r.turnoverCr ?? 10, 10);
+  const totalTreemapWeight = heatmapRows.reduce((s, r) => s + treemapWeight(r), 0);
 
   const buildPerfData = () => {
     if (perfMetric === 'score') {
@@ -501,6 +504,11 @@ export const MarketOverviewView: React.FC<MarketOverviewViewProps> = ({
           <TerminalPanel
             key="treemap"
             title="Market Liquidity & Return Heatmap"
+            subtitle={
+              hasMixedCurrencies
+                ? 'Sized by currency-neutral Liquidity Score (mixed INR/USD universe)'
+                : 'Sized by daily turnover (INR Cr)'
+            }
             className={spanClass}
             spanWide={!!widePanels[id]}
             onToggleSpan={toggleSpan}
@@ -538,7 +546,7 @@ export const MarketOverviewView: React.FC<MarketOverviewViewProps> = ({
                   branchvalues: 'total',
                   labels: ['MARKET UNIVERSE', ...heatmapRows.map((r) => r.symbol)],
                   parents: ['', ...heatmapRows.map(() => 'MARKET UNIVERSE')],
-                  values: [totalTreemapWeight, ...heatmapRows.map((r) => Math.max(r.turnoverCr ?? 10, 10))],
+                  values: [totalTreemapWeight, ...heatmapRows.map((r) => treemapWeight(r))],
                   text: [
                     '',
                     ...heatmapRows.map(

@@ -180,12 +180,13 @@ export function simulateBrownianMotion(params: {
   horizonYears: number;
   seed: number;
 }) {
-  const nPaths = Math.max(5, Math.min(300, params.nPaths));
-  const nSteps = Math.max(10, Math.min(500, params.nSteps));
-  const T = Math.max(0.05, Math.min(5, params.horizonYears));
+  const nPaths = Math.max(5, Math.min(300, Number.isFinite(Number(params?.nPaths)) ? Math.round(Number(params.nPaths)) : 100));
+  const nSteps = Math.max(10, Math.min(500, Number.isFinite(Number(params?.nSteps)) ? Math.round(Number(params.nSteps)) : 120));
+  const T = Math.max(0.05, Math.min(5, Number.isFinite(Number(params?.horizonYears)) ? Number(params.horizonYears) : 1));
+  const seed = Number.isFinite(Number(params?.seed)) ? Number(params.seed) : 42;
   const dt = T / nSteps;
   const sqrtDt = Math.sqrt(dt);
-  const rng = createRng(params.seed);
+  const rng = createRng(seed);
 
   const tGrid = Array.from({ length: nSteps + 1 }, (_, i) => Number((i * dt).toFixed(5)));
   const paths: number[][] = [];
@@ -263,32 +264,42 @@ export function simulateGeneralSde(params: {
   horizonYears: number;
   seed: number;
 }) {
-  const nPaths = Math.max(10, Math.min(400, params.nPaths));
-  const nSteps = Math.max(10, Math.min(360, params.nSteps));
-  const T = Math.max(0.05, Math.min(5, params.horizonYears));
+  const validTypes = ['arithmetic', 'ornstein_uhlenbeck', 'cir', 'gbm'] as const;
+  const sdeType = validTypes.includes(params?.sdeType) ? params.sdeType : null;
+  if (!sdeType) {
+    throw new Error('sdeType must be one of: arithmetic, ornstein_uhlenbeck, cir, gbm.');
+  }
+  const x0 = Number(params?.x0);
+  if (!Number.isFinite(x0)) {
+    throw new Error('x0 must be a finite number.');
+  }
+  const nPaths = Math.max(10, Math.min(400, Number.isFinite(Number(params?.nPaths)) ? Math.round(Number(params.nPaths)) : 100));
+  const nSteps = Math.max(10, Math.min(360, Number.isFinite(Number(params?.nSteps)) ? Math.round(Number(params.nSteps)) : 100));
+  const T = Math.max(0.05, Math.min(5, Number.isFinite(Number(params?.horizonYears)) ? Number(params.horizonYears) : 1));
+  const seed = Number.isFinite(Number(params?.seed)) ? Number(params.seed) : 42;
   const dt = T / nSteps;
   const sqrtDt = Math.sqrt(dt);
-  const rng = createRng(params.seed);
+  const rng = createRng(seed);
   const tGrid = Array.from({ length: nSteps + 1 }, (_, i) => Number((i * dt).toFixed(4)));
-  const kappa = params.driftParam;
-  const theta = params.meanReversionLevel ?? params.x0;
-  const sigma = params.diffusionParam;
+  const kappa = Number.isFinite(Number(params?.driftParam)) ? Number(params.driftParam) : 0.1;
+  const theta = Number.isFinite(Number(params?.meanReversionLevel)) ? Number(params.meanReversionLevel) : x0;
+  const sigma = Math.max(0, Number.isFinite(Number(params?.diffusionParam)) ? Number(params.diffusionParam) : 0.2);
 
   const allPaths: number[][] = [];
   for (let p = 0; p < nPaths; p++) {
-    const path = [params.x0];
+    const path = [x0];
     for (let s = 1; s <= nSteps; s++) {
       const x = path[s - 1];
       const dW = sqrtDt * normalSample(rng);
       let a = 0;
       let b = 0;
-      if (params.sdeType === 'arithmetic') {
+      if (sdeType === 'arithmetic') {
         a = kappa;
         b = sigma;
-      } else if (params.sdeType === 'ornstein_uhlenbeck') {
+      } else if (sdeType === 'ornstein_uhlenbeck') {
         a = kappa * (theta - x);
         b = sigma;
-      } else if (params.sdeType === 'cir') {
+      } else if (sdeType === 'cir') {
         a = kappa * (theta - Math.max(x, 0));
         b = sigma * Math.sqrt(Math.max(x, 0));
       } else {
@@ -296,11 +307,12 @@ export function simulateGeneralSde(params: {
         b = sigma * x;
       }
       const nextX = x + a * dt + b * dW;
+      const safeNext = Number.isFinite(nextX) ? nextX : x;
       path.push(
         Number(
-          (params.sdeType === 'cir' || params.sdeType === 'gbm'
-            ? Math.max(nextX, 1e-6)
-            : nextX
+          (sdeType === 'cir' || sdeType === 'gbm'
+            ? Math.max(safeNext, 1e-6)
+            : safeNext
           ).toFixed(4)
         )
       );
@@ -312,15 +324,14 @@ export function simulateGeneralSde(params: {
   const finals = allPaths.map((p) => p[nSteps]);
   const sortedFinals = [...finals].sort((a, b) => a - b);
 
-  // Analytical OU expectation for comparison when sdeType === 'ornstein_uhlenbeck'
   const theoreticalMeanPath = tGrid.map((t) => {
-    if (params.sdeType === 'ornstein_uhlenbeck' || params.sdeType === 'cir') {
-      return Number((theta + (params.x0 - theta) * Math.exp(-kappa * t)).toFixed(4));
+    if (sdeType === 'ornstein_uhlenbeck' || sdeType === 'cir') {
+      return Number((theta + (x0 - theta) * Math.exp(-kappa * t)).toFixed(4));
     }
-    if (params.sdeType === 'gbm') {
-      return Number((params.x0 * Math.exp(kappa * t)).toFixed(4));
+    if (sdeType === 'gbm') {
+      return Number((x0 * Math.exp(kappa * t)).toFixed(4));
     }
-    return Number((params.x0 + kappa * t).toFixed(4));
+    return Number((x0 + kappa * t).toFixed(4));
   });
 
   const m = mean(finals);
@@ -335,7 +346,7 @@ export function simulateGeneralSde(params: {
       nPaths,
       nSteps,
       dt: Number(dt.toFixed(6)),
-      x0: Number(params.x0.toFixed(4)),
+      x0: Number(x0.toFixed(4)),
       meanFinal: Number(m.toFixed(4)),
       medianFinal: Number(quantile(sortedFinals, 0.5).toFixed(4)),
       stdFinal: Number(sd.toFixed(4)),
@@ -347,7 +358,7 @@ export function simulateGeneralSde(params: {
       maxFinal: Number(sortedFinals[sortedFinals.length - 1].toFixed(4)),
       theoreticalMeanFinal: theoreticalMeanPath[nSteps],
       halfLifeDays:
-        (params.sdeType === 'ornstein_uhlenbeck' || params.sdeType === 'cir') && kappa > 0
+        (sdeType === 'ornstein_uhlenbeck' || sdeType === 'cir') && kappa > 0
           ? Number(((Math.log(2) / kappa) * 252).toFixed(2))
           : null,
     },

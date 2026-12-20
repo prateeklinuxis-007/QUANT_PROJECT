@@ -102,6 +102,18 @@ export const StockResearchView: React.FC<StockResearchViewProps> = ({
       .catch((err) => setSandboxError(err?.message ?? 'Custom calculation failed.'));
   };
 
+  const handleIngestMissing = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      await apiPost('/api/universe/add', { symbol, range: '2y' });
+      loadStock();
+    } catch (err: any) {
+      setError(err?.message ?? `Failed to ingest ${symbol} from Yahoo Finance`);
+      setLoading(false);
+    }
+  };
+
   if (loading) {
     return <div className="p-6 text-sm text-slate-400">Loading equity research for {symbol}...</div>;
   }
@@ -109,14 +121,22 @@ export const StockResearchView: React.FC<StockResearchViewProps> = ({
   if (error || !data) {
     return (
       <div className="p-6">
-        <div className="rounded-xl border border-red-900/50 bg-red-950/20 p-4 text-sm text-red-200 flex items-center justify-between gap-4">
+        <div className="rounded-xl border border-amber-900/50 bg-amber-950/20 p-4 text-sm text-amber-100 flex flex-wrap items-center justify-between gap-4">
           <span>{error || `Unable to load ${symbol}.`}</span>
-          <button
-            onClick={loadStock}
-            className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-medium"
-          >
-            Retry
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={handleIngestMissing}
+              className="px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-medium"
+            >
+              Ingest {symbol} (2Y Yahoo)
+            </button>
+            <button
+              onClick={loadStock}
+              className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-medium"
+            >
+              Retry
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -424,7 +444,7 @@ export const StockResearchView: React.FC<StockResearchViewProps> = ({
             data={[
               {
                 x: dates,
-                y: inds.map((d: any) => d.liquidityScore),
+                y: inds.map((d: any) => (d.isWarmup ? null : d.liquidityScore)),
                 type: 'scatter',
                 mode: 'lines',
                 name: 'Liquidity Score',
@@ -434,7 +454,7 @@ export const StockResearchView: React.FC<StockResearchViewProps> = ({
                 ? [
                     {
                       x: customResult.recentSeries.map((d: any) => d.date),
-                      y: customResult.recentSeries.map((d: any) => d.liquidityScore),
+                      y: customResult.recentSeries.map((d: any) => (d.isWarmup ? null : d.liquidityScore)),
                       type: 'scatter',
                       mode: 'lines',
                       name: 'Custom Weight Score',
@@ -443,8 +463,8 @@ export const StockResearchView: React.FC<StockResearchViewProps> = ({
                   ]
                 : []),
               {
-                x: inds.filter((d: any) => d.anomalyScore >= 0.56).map((d: any) => d.date),
-                y: inds.filter((d: any) => d.anomalyScore >= 0.56).map((d: any) => d.liquidityScore),
+                x: inds.filter((d: any) => !d.isWarmup && d.anomalyScore >= 0.56).map((d: any) => d.date),
+                y: inds.filter((d: any) => !d.isWarmup && d.anomalyScore >= 0.56).map((d: any) => d.liquidityScore),
                 type: 'scatter',
                 mode: 'markers',
                 name: 'Anomaly Event',
@@ -620,8 +640,8 @@ export const StockResearchView: React.FC<StockResearchViewProps> = ({
               <PlotlyChart
                 height={210}
                 data={[
-                  { x: dates, y: inds.map((d: any) => d.liquidityScore), type: 'scatter', mode: 'lines', name: `${symbol}`, line: { color: '#14b8a6', width: 2 } },
-                  { x: cmpInds.map((d: any) => d.date), y: cmpInds.map((d: any) => d.liquidityScore), type: 'scatter', mode: 'lines', name: `${compareSymbol}`, line: { color: '#f59e0b', width: 2 } },
+                  { x: dates, y: inds.map((d: any) => (d.isWarmup ? null : d.liquidityScore)), type: 'scatter', mode: 'lines', name: `${symbol}`, line: { color: '#14b8a6', width: 2 } },
+                  { x: cmpInds.map((d: any) => d.date), y: cmpInds.map((d: any) => (d.isWarmup ? null : d.liquidityScore)), type: 'scatter', mode: 'lines', name: `${compareSymbol}`, line: { color: '#f59e0b', width: 2 } },
                 ]}
                 layout={{ yaxis: { title: 'Liquidity Score', range: [0, 100] } }}
               />

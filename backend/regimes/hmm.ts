@@ -19,31 +19,37 @@ export function fitGaussianHmm(symbol: string, nStates = 3): RegimeModelResult {
   );
   const T = inds.length;
   if (T < 40) {
+    const validScores = inds.filter((d) => !d.isWarmup).map((d) => d.liquidityScore);
+    const validRets = inds.map((d) => d.logReturn ?? 0);
+    const validVols = inds.map((d) => d.realisedVol20 ?? 0);
+    const validAmi = inds.map((d) => d.amihud ?? 0);
+    const validRv = inds.map((d) => d.relVolume20 ?? 0);
     return {
       symbol,
       dates: inds.map((d) => d.date),
       states: inds.map(() => 0),
-      stateProbs: inds.map(() => [1, 0, 0]),
+      stateProbs: inds.map(() => [0, 0, 0]),
       transitionMatrix: [
-        [0.9, 0.08, 0.02],
-        [0.1, 0.8, 0.1],
-        [0.05, 0.15, 0.8],
+        [0, 0, 0],
+        [0, 0, 0],
+        [0, 0, 0],
       ],
       stateStats: [
         {
           stateIndex: 0,
-          label: 'Insufficient History',
+          label: `Insufficient History (${T}/40 sessions required)`,
           count: T,
-          sharePct: 100,
-          meanReturnAnnual: 0,
-          meanVolAnnual: 0,
-          meanAmihud: 0,
-          meanRelVol: 1,
-          meanLiquidityScore: 25,
+          sharePct: T > 0 ? 100 : 0,
+          meanReturnAnnual: validRets.length ? Number((mean(validRets) * 252 * 100).toFixed(2)) : 0,
+          meanVolAnnual: validVols.length ? Number((mean(validVols) * 100).toFixed(2)) : 0,
+          meanAmihud: validAmi.length ? Number(mean(validAmi).toFixed(5)) : 0,
+          meanRelVol: validRv.length ? Number(mean(validRv).toFixed(3)) : 0,
+          meanLiquidityScore: validScores.length ? Number(mean(validScores).toFixed(1)) : 0,
           avgDurationSessions: T,
         },
       ],
       durationsByState: [[T], [], []],
+      insufficientHistory: true,
     };
   }
 

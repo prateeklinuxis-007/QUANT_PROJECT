@@ -722,19 +722,31 @@ export async function scrapePermittedWebUrl(rawUrl: string): Promise<{
   excerptText: string;
   csvDetected: boolean;
 }> {
-  const parsed = validatePublicHttpUrl(rawUrl);
-
-  const res = await fetch(parsed.toString(), {
-    headers: { 'User-Agent': 'Mozilla/5.0 (compatible; SLIT-Research-Workstation/1.0)' },
-  });
+  let current = validatePublicHttpUrl(rawUrl);
+  let res: Response | null = null;
+  for (let hop = 0; hop < 4; hop++) {
+    res = await fetch(current.toString(), {
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; Syantex-Research-Collector/1.0)' },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(12000),
+    });
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get('location');
+      if (!loc) throw new Error('Redirect response missing Location header.');
+      current = validatePublicHttpUrl(new URL(loc, current).toString());
+      continue;
+    }
+    break;
+  }
+  if (!res) throw new Error('No HTTP response received.');
   if (!res.ok) throw new Error(`Fetch failed with HTTP ${res.status}`);
   const ct = res.headers.get('content-type') || 'text/plain';
-  const rawText = await res.text();
+  const rawText = (await res.text()).slice(0, 200000);
 
-  const isCsv = ct.includes('csv') || parsed.pathname.toLowerCase().endsWith('.csv');
+  const isCsv = ct.includes('csv') || current.pathname.toLowerCase().endsWith('.csv');
   if (isCsv) {
     return {
-      url: parsed.toString(),
+      url: current.toString(),
       contentType: ct,
       excerptText: rawText.slice(0, 24000),
       csvDetected: true,
@@ -750,7 +762,7 @@ export async function scrapePermittedWebUrl(rawUrl: string): Promise<{
     .trim();
 
   return {
-    url: parsed.toString(),
+    url: current.toString(),
     contentType: ct,
     excerptText: stripped.slice(0, 12000),
     csvDetected: false,
@@ -798,7 +810,7 @@ export async function ingestUniverseFromYahoo(
 
   const runRecord: DataRunRecord = {
     id: runId,
-    source: 'Yahoo Finance NSE (.NS) Adapter',
+    source: 'Yahoo Finance Global & NSE (.NS) Adapter',
     startedAt,
     completedAt,
     status,
@@ -1030,7 +1042,10 @@ export function runDataValidationAudit(): {
     const obs = getStoredObservations(sec.symbol);
     totalObs += obs.length;
     const obsDates = new Set(obs.map((o) => o.date));
-    const missingDates = [...benchmarkDates].filter((d) => !obsDates.has(d));
+    const isIndianEquity = (sec.currency ?? 'INR') === 'INR' || sec.yahooSymbol.endsWith('.NS') || sec.yahooSymbol.endsWith('.BO');
+    const missingDates = isIndianEquity && !sec.isBenchmark
+      ? [...benchmarkDates].filter((d) => !obsDates.has(d))
+      : [];
     const zeroVol = obs.filter((o) => o.volume <= 0 && !sec.isBenchmark);
     const badOhlc = obs.filter((o) => o.low > o.high || o.close <= 0);
     const extremeRet: string[] = [];
@@ -1063,7 +1078,7 @@ export function runDataValidationAudit(): {
       deliveryRows: delivRows,
     });
 
-    if (missingDates.length > 0 && !sec.isBenchmark) {
+    if (missingDates.length > 0 && !sec.isBenchmark && isIndianEquity) {
       issues.push({
         symbol: sec.symbol,
         issueType: 'missing_dates',

@@ -22,7 +22,7 @@ interface SampleRow {
   liquidityScore: number;
 }
 
-const FEATURE_META: Array<{ key: string; label: string; group: 'liquidity' | 'garch' | 'regime' }> = [
+export const FEATURE_META: Array<{ key: string; label: string; group: 'liquidity' | 'garch' | 'regime' }> = [
   { key: 'relVolume20', label: 'Relative Volume (20d)', group: 'liquidity' },
   { key: 'abnormalVolumeZ', label: 'Abnormal Volume Z', group: 'liquidity' },
   { key: 'turnoverChange20', label: 'Turnover Change vs 20d MA', group: 'liquidity' },
@@ -365,13 +365,16 @@ function computeMetricsAndCurves(
 
   let tp = 0, fp = 0, tn = 0, fn = 0;
   let brierSum = 0;
+  let logLossSum = 0;
   for (let i = 0; i < n; i++) {
+    const pClip = Math.max(1e-6, Math.min(1 - 1e-6, probs[i]));
     const pred = probs[i] >= threshold ? 1 : 0;
     if (pred === 1 && labels[i] === 1) tp++;
     else if (pred === 1 && labels[i] === 0) fp++;
     else if (pred === 0 && labels[i] === 0) tn++;
     else fn++;
     brierSum += (probs[i] - labels[i]) ** 2;
+    logLossSum += -(labels[i] * Math.log(pClip) + (1 - labels[i]) * Math.log(1 - pClip));
   }
 
   const precision = tp + fp > 0 ? tp / (tp + fp) : 0;
@@ -379,6 +382,10 @@ function computeMetricsAndCurves(
   const f1 = precision + recall > 0 ? (2 * precision * recall) / (precision + recall) : 0;
   const fpr = fp + tn > 0 ? fp / (fp + tn) : 0;
   const brier = n > 0 ? brierSum / n : 0;
+  const accuracy = n > 0 ? (tp + tn) / n : 0;
+  const logLoss = n > 0 ? logLossSum / n : 0;
+  const mccDen = Math.sqrt((tp + fp) * (tp + fn) * (tn + fp) * (tn + fn));
+  const mcc = mccDen > 0 ? (tp * tn - fp * fn) / mccDen : 0;
 
   // ROC and PR curves across 41 thresholds
   const thresholds = Array.from({ length: 41 }, (_, i) => Number((i / 40).toFixed(3)));
@@ -401,14 +408,14 @@ function computeMetricsAndCurves(
     prCurve.push({ recall: Number(cTpr.toFixed(4)), precision: Number(cPrec.toFixed(4)), threshold: th });
   }
 
-  // Trapezoidal AUCs
-  const rocSorted = [...rocCurve].sort((a, b) => a.fpr - b.fpr);
+  // Deterministic tie-broken trapezoidal AUCs
+  const rocSorted = [...rocCurve].sort((a, b) => (a.fpr !== b.fpr ? a.fpr - b.fpr : a.tpr - b.tpr));
   let rocAuc = 0;
   for (let i = 1; i < rocSorted.length; i++) {
     rocAuc += 0.5 * (rocSorted[i].tpr + rocSorted[i - 1].tpr) * (rocSorted[i].fpr - rocSorted[i - 1].fpr);
   }
 
-  const prSorted = [...prCurve].sort((a, b) => a.recall - b.recall);
+  const prSorted = [...prCurve].sort((a, b) => (a.recall !== b.recall ? a.recall - b.recall : b.precision - a.precision));
   let prAuc = 0;
   for (let i = 1; i < prSorted.length; i++) {
     prAuc += 0.5 * (prSorted[i].precision + prSorted[i - 1].precision) * (prSorted[i].recall - prSorted[i - 1].recall);
@@ -459,6 +466,9 @@ function computeMetricsAndCurves(
       baseRate: Number((nPos / Math.max(n, 1)).toFixed(4)),
       nSamples: n,
       nPositives: nPos,
+      accuracy: Number(accuracy.toFixed(4)),
+      logLoss: Number(logLoss.toFixed(4)),
+      mcc: Number(mcc.toFixed(4)),
     },
     rocCurve,
     prCurve,
@@ -475,7 +485,7 @@ export function trainAndEvaluatePredictionEngine(): {
   trainDates: [string, string];
   valDates: [string, string];
   testDates: [string, string];
-  shortThresholds: { amihudQ85: number; turnQ15: number; volQ80: number };
+  shortThresholds: { amihudQ95: number; turnQ10: number; volQ85: number; scoreQ85: number };
   mediumThresholds: { scoreQ80: number; amihudQ80: number };
 } {
   const equities = getActiveUniverse().filter((s) => !s.isBenchmark);
@@ -512,38 +522,49 @@ export function trainAndEvaluatePredictionEngine(): {
   const trainTurnChg: number[] = [];
   const trainVolShockZ: number[] = [];
   const trainLiqScore: number[] = [];
-  const trainAmihud: number[] = [];
+  const trainAmihudByCurr = new Map<string, number[]>();
 
   for (const sec of equities) {
+    const curr = sec.currency ?? 'INR';
     const inds = indBySym.get(sec.symbol) ?? [];
     for (const r of inds) {
-      if (r.date <= trainCutoff && r.amihudZ != null && r.turnoverChange20 != null && r.volShockZ != null) {
+      if (!r.isWarmup && r.date <= trainCutoff && r.amihudZ != null && r.turnoverChange20 != null && r.volShockZ != null) {
         trainAmihudZ.push(r.amihudZ);
         trainTurnChg.push(r.turnoverChange20);
         trainVolShockZ.push(r.volShockZ);
         trainLiqScore.push(r.liquidityScore);
-        if (r.amihud != null) trainAmihud.push(r.amihud);
+        if (r.amihud != null) {
+          if (!trainAmihudByCurr.has(curr)) trainAmihudByCurr.set(curr, []);
+          trainAmihudByCurr.get(curr)!.push(r.amihud);
+        }
       }
     }
   }
 
-  const amihudQ85 = quantile(trainAmihudZ, 0.85);
-  const turnQ15 = quantile(trainTurnChg, 0.15);
-  const volQ80 = quantile(trainVolShockZ, 0.80);
+  const amihudQ95 = quantile(trainAmihudZ, 0.95);
+  const turnQ10 = quantile(trainTurnChg, 0.10);
+  const volQ85 = quantile(trainVolShockZ, 0.85);
+  const scoreQ85 = quantile(trainLiqScore, 0.85);
   const scoreQ80 = quantile(trainLiqScore, 0.80);
-  const amihudQ80 = quantile(trainAmihud, 0.80);
+  const amihudQ80ByCurr = new Map<string, number>();
+  for (const [curr, arr] of trainAmihudByCurr.entries()) {
+    amihudQ80ByCurr.set(curr, quantile(arr, 0.80));
+  }
+  const amihudQ80 = amihudQ80ByCurr.get('INR') ?? quantile(Array.from(trainAmihudByCurr.values()).flat(), 0.80);
 
   // Step 2: Construct observation rows & separate horizon labels
   const samples: Array<SampleRow & { split: 'train' | 'validation' | 'test' | 'live' }> = [];
 
   for (const sec of equities) {
+    const curr = sec.currency ?? 'INR';
+    const symAmihudQ80 = amihudQ80ByCurr.get(curr) ?? amihudQ80;
     const inds = indBySym.get(sec.symbol) ?? [];
     const reg = regBySym.get(sec.symbol);
     const regMap = new Map<string, { stateLabel: string; pElev: number; pStress: number }>();
-    if (reg) {
+    if (reg && !reg.insufficientHistory) {
       for (let i = 0; i < reg.dates.length; i++) {
         const sIdx = reg.states[i] ?? 0;
-        const probs = reg.stateProbs[i] ?? [1, 0, 0];
+        const probs = reg.stateProbs[i] ?? [0, 0, 0];
         regMap.set(reg.dates[i], {
           stateLabel: reg.stateStats[sIdx]?.label ?? `Regime ${sIdx}`,
           pElev: probs[1] ?? 0,
@@ -555,6 +576,7 @@ export function trainAndEvaluatePredictionEngine(): {
     for (let i = 26; i < inds.length; i++) {
       const cur = inds[i];
       if (
+        cur.isWarmup ||
         cur.relVolume20 == null ||
         cur.abnormalVolumeZ == null ||
         cur.turnoverChange20 == null ||
@@ -567,16 +589,19 @@ export function trainAndEvaluatePredictionEngine(): {
       }
 
       // Short-term future window: [i+1 .. i+5]
+      // Selective stress definition: tail price-impact spike (Q95), >=2 elevated score days (Q85),
+      // or simultaneous turnover contraction (Q10) + volatility shock (Q85)
       let shortLabel: number | null = null;
       if (i + 5 < inds.length) {
         const win = inds.slice(i + 1, i + 6);
         const maxAmiZ = Math.max(...win.map((w) => w.amihudZ ?? -99));
+        const highScoreDays = win.filter((w) => w.liquidityScore >= scoreQ85).length;
         const minTurn = Math.min(...win.map((w) => w.turnoverChange20 ?? 99));
         const maxVolZ = Math.max(...win.map((w) => w.volShockZ ?? -99));
-        shortLabel = maxAmiZ >= amihudQ85 || (minTurn <= turnQ15 && maxVolZ >= volQ80) ? 1 : 0;
+        shortLabel = highScoreDays >= 2 || maxAmiZ >= amihudQ95 || (minTurn <= turnQ10 && maxVolZ >= volQ85) ? 1 : 0;
       }
 
-      // Medium-term future window: [i+6 .. i+20] (distinct 6-20 session window!)
+      // Medium-term future window: [i+6 .. i+20] (currency-normalized Amihud threshold)
       let mediumLabel: number | null = null;
       if (i + 20 < inds.length) {
         const win = inds.slice(i + 6, i + 21);
@@ -585,7 +610,7 @@ export function trainAndEvaluatePredictionEngine(): {
         const avgWinAmi = win.reduce((s, w) => s + (w.amihud ?? 0), 0) / win.length;
         const baseTurn = cur.turnoverMa20 ?? cur.turnover;
         const sustainedTurnDrop = baseTurn > 0 ? (avgWinTurn - baseTurn) / baseTurn <= -0.20 : false;
-        mediumLabel = highScoreDays >= 5 || (sustainedTurnDrop && avgWinAmi >= amihudQ80) ? 1 : 0;
+        mediumLabel = highScoreDays >= 5 || (sustainedTurnDrop && avgWinAmi >= symAmihudQ80) ? 1 : 0;
       }
 
       const prev5Score = inds[Math.max(0, i - 5)].liquidityScore;
@@ -669,7 +694,36 @@ export function trainAndEvaluatePredictionEngine(): {
       const liveRows = samples.filter((s) => s.split === 'test' || s.split === 'live');
       const trainY = trainRows.map((s) => getLabel(s)!);
       const baseRate = trainY.reduce((a, b) => a + b, 0) / Math.max(trainY.length, 1);
-      const threshold = Number(Math.max(0.28, Math.min(0.65, baseRate * 1.35)).toFixed(2));
+
+      const selectValThreshold = (m: TrainedModel, fKeysLocal: string[]): number => {
+        if (valRows.length === 0) return Number(Math.max(0.15, Math.min(0.85, baseRate)).toFixed(2));
+        const vProbs = valRows.map((r) => m.predict(fKeysLocal.map((k) => r.features[k] ?? 0)).prob);
+        const vLabels = valRows.map((r) => getLabel(r)!);
+        let bestTh = Math.max(0.15, Math.min(0.85, baseRate));
+        let bestScore = -1;
+        for (let step = 15; step <= 85; step += 2) {
+          const th = step / 100;
+          let tp = 0, fp = 0, fn = 0, tn = 0;
+          for (let i = 0; i < vProbs.length; i++) {
+            const p = vProbs[i] >= th ? 1 : 0;
+            if (p === 1 && vLabels[i] === 1) tp++;
+            else if (p === 1 && vLabels[i] === 0) fp++;
+            else if (p === 0 && vLabels[i] === 1) fn++;
+            else tn++;
+          }
+          // Prefer thresholds with meaningful positive precision/recall balance (Youden J + F1 hybrid)
+          const sens = tp + fn > 0 ? tp / (tp + fn) : 0;
+          const spec = tn + fp > 0 ? tn / (tn + fp) : 0;
+          const prec = tp + fp > 0 ? tp / (tp + fp) : 0;
+          const f1 = prec + sens > 0 ? (2 * prec * sens) / (prec + sens) : 0;
+          const score = 0.55 * (sens + spec - 1) + 0.45 * f1;
+          if (score > bestScore && tp > 0 && tn > 0) {
+            bestScore = score;
+            bestTh = th;
+          }
+        }
+        return Number(bestTh.toFixed(2));
+      };
 
       for (const featureSet of featureSets) {
         const fKeys = getFeatureKeysForSet(featureSet);
@@ -692,14 +746,17 @@ export function trainAndEvaluatePredictionEngine(): {
               importances: fKeys.map(() => 0),
             };
           } else if (modelName === 'baseline_persistence') {
+            // 1D logistic calibration strictly on train split using only current liquidityScore
+            const idxScore = fKeys.indexOf('liquidityScore');
+            const scoreX = trainRows.map((s) => [s.liquidityScore]);
+            const cal1D = trainLogistic(scoreX, trainY, 0.01);
             model = {
               predict: (vec) => {
-                const idxScore = fKeys.indexOf('liquidityScore');
                 const sc = idxScore >= 0 ? vec[idxScore] : 30;
-                const p = Math.max(0.02, Math.min(0.95, (sc - 15) / 80));
+                const { prob, contributions } = cal1D.predict([sc]);
                 return {
-                  prob: p,
-                  contributions: fKeys.map((_, j) => (j === idxScore ? (sc - 35) * 0.02 : 0)),
+                  prob,
+                  contributions: fKeys.map((_, j) => (j === idxScore ? contributions[0] : 0)),
                 };
               },
               importances: fKeys.map((k) => (k === 'liquidityScore' ? 1 : 0)),
@@ -713,6 +770,11 @@ export function trainAndEvaluatePredictionEngine(): {
           } else {
             model = trainGbdtXgboost(trainX, trainY);
           }
+
+          const threshold =
+            modelName === 'baseline_frequency'
+              ? Number(Math.max(0.15, Math.min(0.85, baseRate)).toFixed(2))
+              : selectValThreshold(model, fKeys);
 
           const evalSplit = (splitName: 'validation' | 'test', rows: typeof samples) => {
             const evalProbs: number[] = [];
@@ -794,8 +856,8 @@ export function trainAndEvaluatePredictionEngine(): {
           evalSplit('validation', valRows);
           evalSplit('test', testRows);
 
-          // Store individual predictions for test + live rows for primary featureSet ('combined') and primary models
-          if (featureSet === 'combined' && (modelName === 'gbdt_xgboost' || modelName === 'regularised_logistic' || modelName === 'random_forest')) {
+          // Store individual predictions for test + live rows for all trained model families on primary featureSet ('combined')
+          if (featureSet === 'combined') {
             for (const row of liveRows) {
               const vec = fKeys.map((k) => row.features[k] ?? 0);
               const { prob, contributions } = model.predict(vec);
@@ -840,9 +902,10 @@ export function trainAndEvaluatePredictionEngine(): {
     valDates: [valStart, valEnd],
     testDates: [testStart, sortedDates[nDates - 1]],
     shortThresholds: {
-      amihudQ85: Number(amihudQ85.toFixed(3)),
-      turnQ15: Number(turnQ15.toFixed(3)),
-      volQ80: Number(volQ80.toFixed(3)),
+      amihudQ95: Number(amihudQ95.toFixed(3)),
+      turnQ10: Number(turnQ10.toFixed(3)),
+      volQ85: Number(volQ85.toFixed(3)),
+      scoreQ85: Number(scoreQ85.toFixed(2)),
     },
     mediumThresholds: {
       scoreQ80: Number(scoreQ80.toFixed(2)),
@@ -929,3 +992,302 @@ export function getAllEvaluations(split: 'validation' | 'test' = 'test'): ModelE
     .all(split) as Array<{ payload_json: string }>;
   return rows.map((r) => JSON.parse(r.payload_json));
 }
+
+export interface CustomMlExperimentParams {
+  scope: 'universe' | string; // 'universe' or specific ticker symbol
+  modelName: ModelFamily;
+  featureKeys?: string[];
+  forwardDays?: number; // 1..30 sessions ahead
+  trainRatio?: number; // 0.40..0.85
+  purgeDays?: number; // 0..40 sessions gap
+  threshold?: number; // 0.10..0.90 (auto if omitted)
+  l2Lambda?: number; // for logistic models
+  nTrees?: number; // for RF / GBDT
+  maxDepth?: number; // for RF / GBDT
+  learningRate?: number; // for GBDT
+}
+
+// Non-destructive, on-demand ML training & chronological out-of-sample testing lab
+export function runCustomMlExperiment(params: CustomMlExperimentParams) {
+  const validModels: ModelFamily[] = [
+    'logistic_regression',
+    'regularised_logistic',
+    'random_forest',
+    'gbdt_xgboost',
+    'baseline_frequency',
+    'baseline_persistence',
+  ];
+  const modelName: ModelFamily = validModels.includes(params?.modelName) ? params.modelName : 'gbdt_xgboost';
+  const forwardDays = Math.max(1, Math.min(30, Math.round(Number(params?.forwardDays ?? 5)) || 5));
+  const trainRatio = Math.max(0.4, Math.min(0.85, Number(params?.trainRatio ?? 0.65) || 0.65));
+  const purgeDays = Math.max(0, Math.min(40, Math.round(Number(params?.purgeDays ?? forwardDays)) || 0));
+  const l2Lambda = Math.max(0.0001, Math.min(2.0, Number(params?.l2Lambda ?? (modelName === 'regularised_logistic' ? 0.08 : 0.0005))));
+  const nTrees = Math.max(5, Math.min(80, Math.round(Number(params?.nTrees ?? 28)) || 28));
+  const maxDepth = Math.max(2, Math.min(6, Math.round(Number(params?.maxDepth ?? (modelName === 'random_forest' ? 4 : 3))) || 3));
+  const learningRate = Math.max(0.01, Math.min(0.5, Number(params?.learningRate ?? 0.14) || 0.14));
+
+  const validFeatureKeys = new Set(FEATURE_META.map((f) => f.key));
+  const fKeys = Array.isArray(params?.featureKeys) && params.featureKeys.length > 0
+    ? params.featureKeys.filter((k) => validFeatureKeys.has(k))
+    : FEATURE_META.map((f) => f.key);
+  if (fKeys.length === 0) {
+    throw new Error('Select at least one valid feature.');
+  }
+  const fLabels = fKeys.map((k) => FEATURE_META.find((m) => m.key === k)?.label ?? k);
+
+  const scopeUpper = String(params?.scope ?? 'universe').trim().toUpperCase();
+  const universeEquities = getActiveUniverse().filter((s) => !s.isBenchmark);
+  const targets =
+    scopeUpper === 'UNIVERSE' || !scopeUpper
+      ? universeEquities
+      : universeEquities.filter((s) => s.symbol === scopeUpper);
+
+  if (targets.length === 0) {
+    throw new Error(`Symbol "${scopeUpper}" is not in the active database yet.`);
+  }
+
+  const allDatesSet = new Set<string>();
+  const indBySym = new Map<string, ReturnType<typeof getStoredIndicators>>();
+  const regBySym = new Map<string, ReturnType<typeof getStoredRegimes>>();
+  for (const sec of targets) {
+    const inds = getStoredIndicators(sec.symbol);
+    indBySym.set(sec.symbol, inds);
+    regBySym.set(sec.symbol, getStoredRegimes(sec.symbol));
+    for (const r of inds) {
+      if (!r.isWarmup) allDatesSet.add(r.date);
+    }
+  }
+
+  const sortedDates = Array.from(allDatesSet).sort();
+  if (sortedDates.length < 60) {
+    throw new Error(`Insufficient post-warmup history (${sortedDates.length} sessions; need at least 60).`);
+  }
+
+  const trainEndIdx = Math.max(20, Math.min(sortedDates.length - 20, Math.floor(sortedDates.length * trainRatio)));
+  const testStartIdx = Math.min(sortedDates.length - 10, trainEndIdx + purgeDays);
+  const trainCutoff = sortedDates[trainEndIdx];
+  const testStart = sortedDates[testStartIdx];
+
+  // Thresholds fitted strictly on training dates (zero look-ahead)
+  const trainAmihudZ: number[] = [];
+  const trainTurnChg: number[] = [];
+  const trainVolShockZ: number[] = [];
+  const trainLiqScore: number[] = [];
+  for (const sec of targets) {
+    for (const r of indBySym.get(sec.symbol) ?? []) {
+      if (!r.isWarmup && r.date <= trainCutoff && r.amihudZ != null && r.turnoverChange20 != null && r.volShockZ != null) {
+        trainAmihudZ.push(r.amihudZ);
+        trainTurnChg.push(r.turnoverChange20);
+        trainVolShockZ.push(r.volShockZ);
+        trainLiqScore.push(r.liquidityScore);
+      }
+    }
+  }
+  const amihudQ95 = quantile(trainAmihudZ, 0.95);
+  const turnQ10 = quantile(trainTurnChg, 0.10);
+  const volQ85 = quantile(trainVolShockZ, 0.85);
+  const scoreQ85 = quantile(trainLiqScore, 0.85);
+  const scoreQ80 = quantile(trainLiqScore, 0.80);
+
+  const rows: Array<{
+    symbol: string;
+    date: string;
+    split: 'train' | 'test';
+    vec: number[];
+    label: number;
+    liqScore: number;
+    regimeLabel: string;
+  }> = [];
+
+  for (const sec of targets) {
+    const inds = indBySym.get(sec.symbol) ?? [];
+    const reg = regBySym.get(sec.symbol);
+    const regMap = new Map<string, { label: string; pElev: number; pStress: number }>();
+    if (reg && !reg.insufficientHistory) {
+      for (let i = 0; i < reg.dates.length; i++) {
+        const sIdx = reg.states[i] ?? 0;
+        const probs = reg.stateProbs[i] ?? [0, 0, 0];
+        regMap.set(reg.dates[i], {
+          label: reg.stateStats[sIdx]?.label ?? `Regime ${sIdx}`,
+          pElev: probs[1] ?? 0,
+          pStress: probs[2] ?? 0,
+        });
+      }
+    }
+
+    for (let i = 26; i + forwardDays < inds.length; i++) {
+      const cur = inds[i];
+      if (
+        cur.isWarmup ||
+        cur.relVolume20 == null ||
+        cur.abnormalVolumeZ == null ||
+        cur.turnoverChange20 == null ||
+        cur.amihudZ == null ||
+        cur.volShockZ == null ||
+        cur.realisedVol5 == null ||
+        cur.realisedVol20 == null
+      ) {
+        continue;
+      }
+
+      let split: 'train' | 'test';
+      if (cur.date <= trainCutoff) split = 'train';
+      else if (cur.date >= testStart) split = 'test';
+      else continue;
+
+      const win = inds.slice(i + 1, i + 1 + forwardDays);
+      let label = 0;
+      if (forwardDays <= 7) {
+        const maxAmiZ = Math.max(...win.map((w) => w.amihudZ ?? -99));
+        const highScoreDays = win.filter((w) => w.liquidityScore >= scoreQ85).length;
+        const minTurn = Math.min(...win.map((w) => w.turnoverChange20 ?? 99));
+        const maxVolZ = Math.max(...win.map((w) => w.volShockZ ?? -99));
+        label = highScoreDays >= 2 || maxAmiZ >= amihudQ95 || (minTurn <= turnQ10 && maxVolZ >= volQ85) ? 1 : 0;
+      } else {
+        const highDays = win.filter((w) => w.liquidityScore >= scoreQ80).length;
+        const maxAmiZ = Math.max(...win.map((w) => w.amihudZ ?? -99));
+        label = highDays >= Math.max(3, Math.floor(forwardDays * 0.30)) || maxAmiZ >= amihudQ95 + 0.25 ? 1 : 0;
+      }
+
+      const prev5Score = inds[Math.max(0, i - 5)].liquidityScore;
+      const regInfo = regMap.get(cur.date);
+      const featMap: Record<string, number> = {
+        relVolume20: cur.relVolume20,
+        abnormalVolumeZ: cur.abnormalVolumeZ,
+        turnoverChange20: cur.turnoverChange20,
+        turnoverDeterioration: cur.turnoverDeterioration ?? 0,
+        amihudZ: cur.amihudZ,
+        amihudChange: cur.amihudChange ?? 0,
+        activityPersistence: cur.activityPersistence ?? 0,
+        liquidityScore: cur.liquidityScore,
+        liquidityScoreDelta5: cur.liquidityScore - prev5Score,
+        garchVol: cur.garchVol ?? cur.realisedVol20,
+        volShockZ: cur.volShockZ,
+        rv5_rv20_ratio: cur.realisedVol20 > 1e-6 ? cur.realisedVol5 / cur.realisedVol20 : 1,
+        regimeStressProb: regInfo?.pStress ?? 0,
+        regimeElevatedProb: regInfo?.pElev ?? 0,
+        anomalyScore: cur.anomalyScore,
+      };
+
+      rows.push({
+        symbol: sec.symbol,
+        date: cur.date,
+        split,
+        vec: fKeys.map((k) => featMap[k] ?? 0),
+        label,
+        liqScore: cur.liquidityScore,
+        regimeLabel: regInfo?.label ?? 'Unclassified',
+      });
+    }
+  }
+
+  const trainRows = rows.filter((r) => r.split === 'train');
+  const testRows = rows.filter((r) => r.split === 'test');
+  if (trainRows.length < 30 || testRows.length < 15) {
+    throw new Error(`Not enough train/test samples (train=${trainRows.length}, test=${testRows.length}). Adjust train ratio or purge gap.`);
+  }
+
+  const trainX = trainRows.map((r) => r.vec);
+  const trainY = trainRows.map((r) => r.label);
+  const trainBaseRate = trainY.reduce((a, b) => a + b, 0) / trainY.length;
+  const threshold = Number.isFinite(Number(params?.threshold))
+    ? Math.max(0.05, Math.min(0.95, Number(params.threshold)))
+    : Number(Math.max(0.15, Math.min(0.85, trainBaseRate)).toFixed(2));
+
+  let model: TrainedModel;
+  if (modelName === 'baseline_frequency') {
+    model = {
+      predict: () => ({ prob: trainBaseRate, contributions: fKeys.map(() => 0) }),
+      importances: fKeys.map(() => 0),
+    };
+  } else if (modelName === 'baseline_persistence') {
+    const idxScore = fKeys.indexOf('liquidityScore');
+    const scoreX = trainRows.map((r) => [r.liqScore]);
+    const cal1D = trainLogistic(scoreX, trainY, 0.01);
+    model = {
+      predict: (vec) => {
+        const sc = idxScore >= 0 ? vec[idxScore] : 30;
+        const { prob, contributions } = cal1D.predict([sc]);
+        return { prob, contributions: fKeys.map((_, j) => (j === idxScore ? contributions[0] : 0)) };
+      },
+      importances: fKeys.map((k) => (k === 'liquidityScore' ? 1 : 0)),
+    };
+  } else if (modelName === 'logistic_regression') {
+    model = trainLogistic(trainX, trainY, l2Lambda);
+  } else if (modelName === 'regularised_logistic') {
+    model = trainLogistic(trainX, trainY, l2Lambda);
+  } else if (modelName === 'random_forest') {
+    model = trainRandomForest(trainX, trainY, nTrees, maxDepth);
+  } else {
+    model = trainGbdtXgboost(trainX, trainY, nTrees, learningRate, maxDepth);
+  }
+
+  const testProbs = testRows.map((r) => model.predict(r.vec).prob);
+  const testLabels = testRows.map((r) => r.label);
+  const evalOut = computeMetricsAndCurves(testProbs, testLabels, threshold);
+
+  // Also compute constant base-rate baseline on the exact same test split for honest comparison
+  const baseProbs = testRows.map(() => trainBaseRate);
+  const baseOut = computeMetricsAndCurves(baseProbs, testLabels, threshold);
+
+  const featureImportance = fKeys
+    .map((k, j) => ({
+      feature: k,
+      label: fLabels[j],
+      importance: Number((model.importances[j] ?? 0).toFixed(4)),
+    }))
+    .sort((a, b) => b.importance - a.importance);
+
+  const timeline =
+    targets.length === 1
+      ? testRows.slice(-120).map((r, i) => ({
+          date: r.date,
+          prob: Number(testProbs[Math.max(0, testRows.length - 120) + i].toFixed(4)),
+          actualLabel: r.label,
+        }))
+      : [];
+
+  return {
+    config: {
+      scope: scopeUpper === 'UNIVERSE' || !scopeUpper ? `Universe (${targets.length} stocks)` : targets[0].symbol,
+      symbolsCount: targets.length,
+      modelName,
+      forwardDays,
+      trainRatio,
+      purgeDays,
+      threshold,
+      l2Lambda,
+      nTrees,
+      maxDepth,
+      learningRate,
+      featureKeys: fKeys,
+    },
+    splits: {
+      trainSamples: trainRows.length,
+      trainPositives: trainY.filter((y) => y === 1).length,
+      trainBaseRate: Number(trainBaseRate.toFixed(4)),
+      trainDateRange: [sortedDates[0], trainCutoff],
+      testSamples: testRows.length,
+      testPositives: testLabels.filter((y) => y === 1).length,
+      testBaseRate: evalOut.metrics.baseRate,
+      testDateRange: [testStart, sortedDates[sortedDates.length - 1]],
+    },
+    trainThresholds: {
+      amihudQ95: Number(amihudQ95.toFixed(3)),
+      turnQ10: Number(turnQ10.toFixed(3)),
+      volQ85: Number(volQ85.toFixed(3)),
+      scoreQ85: Number(scoreQ85.toFixed(2)),
+      scoreQ80: Number(scoreQ80.toFixed(2)),
+    },
+    metrics: evalOut.metrics,
+    baselineMetrics: baseOut.metrics,
+    confusionMatrix: evalOut.confusionMatrix,
+    rocCurve: evalOut.rocCurve,
+    prCurve: evalOut.prCurve,
+    calibrationCurve: evalOut.calibrationCurve,
+    probHistogram: evalOut.probHistogram,
+    featureImportance,
+    timeline,
+  };
+}
+

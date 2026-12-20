@@ -100,25 +100,32 @@ export const DataCentreView: React.FC<DataCentreViewProps> = ({
     }
   };
 
-  const handleAiAcquire = async () => {
+  const handleAiAcquire = async (directMode = false) => {
     if (!aiInstruction.trim()) return;
     setBusy(true);
-    setStatusMsg('Acquiring, validating, and ingesting market data into the database...');
+    setStatusMsg(
+      directMode
+        ? 'Running Direct Live Web Collector (Yahoo OHLCV + Quotes + Google News RSS + URL/CSV)...'
+        : 'Acquiring, validating, and ingesting market data (with automatic live fallback if AI quota is hit)...'
+    );
     try {
       const res = await apiPost('/api/data/ai-acquire', {
         instruction: aiInstruction,
         activeSymbol,
+        directMode,
       });
       setAiResult(res);
       setStatusMsg(
         res.ingestedSymbols?.length
-          ? `AI Agent ingested & computed models for: ${res.ingestedSymbols.join(', ')}`
-          : 'AI Autonomous query completed.'
+          ? `Collected & computed models for: ${res.ingestedSymbols.join(', ')}${res.mode === 'live_deterministic' ? ' (Live Collector)' : ''}`
+          : res.mode === 'live_deterministic'
+          ? 'Live Web Collector completed.'
+          : 'Automated data collection completed.'
       );
       loadStatus();
       onDataUpdated();
     } catch (err: any) {
-      setStatusMsg(`AI Scraper Error: ${err.message}`);
+      setStatusMsg(`Collector Error: ${err.message}`);
     } finally {
       setBusy(false);
     }
@@ -348,12 +355,12 @@ export const DataCentreView: React.FC<DataCentreViewProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-1.5">
         <TerminalPanel
           className="lg:col-span-7"
-          title="Autonomous Data Scraper & Natural-Language Ingestion"
+          title="Automated Web Data Collector (Live Yahoo + News RSS + Public URL/CSV)"
           rightControls={<Bot className="w-3.5 h-3.5 text-amber-400" />}
         >
           <div className="space-y-2 text-xs">
             <p className="text-[11px] text-slate-400">
-              Describe any Global (NASDAQ/NYSE like MSFT, GOOGL, NVDA) or Indian (NSE/BSE like HAL, TRENT) companies, CSV URLs, or news datasets you need. The engine searches market feeds &amp; Google News RSS, validates OHLCV, stores rows in the database, and computes Liquidity/GARCH/HMM models automatically.
+              Ask for any Global (MSFT, GOOGL, NVDA, AAPL) or Indian (HAL, TRENT, ZOMATO) companies, paste a public CSV/web URL, or request live headlines. Works directly from live web feeds even when AI quota is unavailable.
             </p>
             <div className="flex flex-col sm:flex-row gap-2">
               <textarea
@@ -363,13 +370,22 @@ export const DataCentreView: React.FC<DataCentreViewProps> = ({
                 placeholder="e.g. Find Microsoft (MSFT), Alphabet (GOOGL), and HAL, ingest 2Y data, and pull recent news..."
                 className="flex-1 bg-[#04070c] border border-[#162231] p-2 text-xs font-mono text-slate-100 focus:outline-none focus:border-teal-500"
               />
-              <button
-                onClick={handleAiAcquire}
-                disabled={busy}
-                className="px-3 py-2 bg-amber-600/80 hover:bg-amber-500 disabled:opacity-50 text-white font-mono font-semibold text-xs shrink-0"
-              >
-                {busy ? 'Acquiring...' : 'Run AI Scraper'}
-              </button>
+              <div className="flex sm:flex-col gap-1.5 shrink-0">
+                <button
+                  onClick={() => handleAiAcquire(true)}
+                  disabled={busy}
+                  className="px-3 py-1.5 bg-teal-600/90 hover:bg-teal-500 disabled:opacity-50 text-white font-mono font-semibold text-[11px]"
+                >
+                  {busy ? 'Collecting...' : 'Collect Live'}
+                </button>
+                <button
+                  onClick={() => handleAiAcquire(false)}
+                  disabled={busy}
+                  className="px-3 py-1.5 bg-amber-600/80 hover:bg-amber-500 disabled:opacity-50 text-white font-mono font-semibold text-[11px]"
+                >
+                  {busy ? 'Running...' : 'AI + Live'}
+                </button>
+              </div>
             </div>
             <div className="flex flex-wrap gap-1.5 text-[10px] font-mono">
               {[
@@ -387,12 +403,16 @@ export const DataCentreView: React.FC<DataCentreViewProps> = ({
               ))}
             </div>
             {aiResult && (
-              <div className="border border-[#162231] bg-[#04070c] p-2.5 space-y-1.5 max-h-48 overflow-y-auto text-[11px]">
-                {aiResult.toolsCalled?.length > 0 && (
-                  <div className="text-[10px] font-mono text-teal-300">
-                    Tools executed: {aiResult.toolsCalled.map((t: any) => t.name).join(' → ')}
-                  </div>
-                )}
+              <div className="border border-[#162231] bg-[#04070c] p-2.5 space-y-1.5 max-h-56 overflow-y-auto text-[11px]">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono">
+                  <span className="text-teal-300">
+                    {aiResult.mode === 'live_deterministic' ? 'LIVE DETERMINISTIC COLLECTOR' : 'AI + LIVE TOOLS'}
+                    {aiResult.toolsCalled?.length > 0 ? ` · ${aiResult.toolsCalled.map((t: any) => t.name).join(' → ')}` : ''}
+                  </span>
+                  {aiResult.ingestedSymbols?.length > 0 && (
+                    <span className="text-emerald-400">Saved: {aiResult.ingestedSymbols.join(', ')}</span>
+                  )}
+                </div>
                 <div className="text-slate-200 whitespace-pre-wrap leading-relaxed">{aiResult.answer}</div>
               </div>
             )}
@@ -583,7 +603,7 @@ export const DataCentreView: React.FC<DataCentreViewProps> = ({
 
         <TerminalPanel
           className="lg:col-span-3"
-          title={`Live NSE News RSS · ${newsSym}`}
+          title={`Live News RSS (Global & NSE) · ${newsSym}`}
           rightControls={<Newspaper className="w-3.5 h-3.5 text-amber-400" />}
         >
           <div className="flex gap-1 mb-1.5 font-mono text-[10px]">

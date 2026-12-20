@@ -11,6 +11,7 @@ interface AiAssistantViewProps {
 interface ChatEntry {
   role: 'user' | 'assistant' | 'error';
   text: string;
+  mode?: 'ai' | 'live_deterministic';
   toolsCalled?: Array<{ name: string; args: Record<string, any>; resultSummary: string }>;
 }
 
@@ -20,7 +21,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ symbol, onUniv
   const [messages, setMessages] = useState<ChatEntry[]>([
     {
       role: 'assistant',
-      text: `Ready. Ask any quantitative research question about ${symbol}, any Indian NSE (.NS) company, or any Global stock (MSFT, GOOGL, AAPL, NVDA). I maintain multi-turn context, fetch live intraday quotes, run OU/Heston/Jump-Diffusion calibrations, and auto-ingest missing equities into SQLite.`,
+      text: `Ready. Ask any quantitative research question about ${symbol}, any Indian NSE (.NS) company, or any Global stock (MSFT, GOOGL, AAPL, NVDA). Fetches live intraday quotes, runs OU/Heston/Jump-Diffusion calibrations, and auto-ingests missing equities into your local market database — even if AI quota is unavailable.`,
     },
   ]);
 
@@ -56,7 +57,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ symbol, onUniv
         : '';
       setMessages((prev) => [
         ...prev,
-        { role: 'assistant', text: `${res.answer}${extraNote}`, toolsCalled: res.toolsCalled },
+        { role: 'assistant', text: `${res.answer}${extraNote}`, toolsCalled: res.toolsCalled, mode: res.mode },
       ]);
       if (res.ingestedSymbols?.length > 0) {
         onUniverseChanged?.();
@@ -111,8 +112,11 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ symbol, onUniv
                   : 'bg-[#090d16] border-[#1e293b] mr-4 text-slate-200'
               }`}
             >
-              <div className="text-[10px] font-mono text-slate-400 mb-1">
-                {m.role === 'user' ? 'RESEARCHER' : m.role === 'error' ? 'SYSTEM ERROR' : 'QUANT ASSISTANT'}
+              <div className="text-[10px] font-mono text-slate-400 mb-1 flex items-center justify-between gap-2">
+                <span>{m.role === 'user' ? 'RESEARCHER' : m.role === 'error' ? 'SYSTEM ERROR' : 'QUANT ASSISTANT'}</span>
+                {m.mode === 'live_deterministic' && (
+                  <span className="text-teal-300">LIVE DETERMINISTIC ENGINE</span>
+                )}
               </div>
               <div className="whitespace-pre-wrap">{m.text}</div>
               {m.toolsCalled && m.toolsCalled.length > 0 && (
@@ -179,9 +183,10 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ symbol, onUniv
 
         <TerminalPanel title="Assistant Integrity Guardrails" subtitle="Controlled tool-execution policy">
           <ul className="text-[11px] text-slate-400 space-y-1.5 list-disc pl-4">
-            <li>Retrieves real-time 5m quotes &amp; SQLite EOD data via backend tools.</li>
+            <li>Retrieves real-time 5m quotes &amp; local market DB EOD data via backend tools.</li>
             <li>Preserves exact currencies (INR ₹ vs USD $) per exchange.</li>
             <li>Calibrates OU, Jump-Diffusion, and Heston models deterministically.</li>
+            <li>Automatically falls back to live deterministic tools if AI quota is hit.</li>
             <li>Reports missing delivery/order-book fields transparently.</li>
           </ul>
         </TerminalPanel>
