@@ -44,9 +44,15 @@ export const SCOPES = [
 
 const resolvedFirebaseConfig = {
   ...firebaseConfig,
+  apiKey: (import.meta.env.VITE_FIREBASE_API_KEY as string | undefined)?.trim() || firebaseConfig.apiKey,
+  projectId:
+    (import.meta.env.VITE_FIREBASE_PROJECT_ID as string | undefined)?.trim() || firebaseConfig.projectId,
+  appId: (import.meta.env.VITE_FIREBASE_APP_ID as string | undefined)?.trim() || firebaseConfig.appId,
   authDomain:
     (import.meta.env.VITE_FIREBASE_AUTH_DOMAIN as string | undefined)?.trim() ||
-    firebaseConfig.authDomain,
+    ((import.meta.env.VITE_FIREBASE_PROJECT_ID as string | undefined)?.trim()
+      ? `${(import.meta.env.VITE_FIREBASE_PROJECT_ID as string).trim()}.firebaseapp.com`
+      : firebaseConfig.authDomain),
 };
 
 const app = getApps().length ? getApp() : initializeApp(resolvedFirebaseConfig);

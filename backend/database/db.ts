@@ -9,37 +9,58 @@ if (!fs.existsSync(DATA_DIR)) {
 
 const DB_PATH = path.join(DATA_DIR, 'slit.db');
 
+function cleanupDbFiles(): void {
+  for (const suffix of ['', '-wal', '-shm', '-journal']) {
+    const target = `${DB_PATH}${suffix}`;
+    try {
+      if (fs.existsSync(target)) fs.unlinkSync(target);
+    } catch {
+      // Ignore cleanup errors for absent or busy sidecar files
+    }
+  }
+}
+
 function openHealthyDatabase(): Database.Database {
   const tryOpen = () => {
     const conn = new Database(DB_PATH);
-    conn.pragma('journal_mode = WAL');
-    conn.pragma('synchronous = NORMAL');
+    conn.pragma('busy_timeout = 5000');
+    // DELETE journal mode avoids -wal/-shm shared-memory files that corrupt
+    // or trigger SQLITE_PROTOCOL across container restarts and snapshots.
+    conn.pragma('journal_mode = DELETE');
+    conn.pragma('synchronous = FULL');
     return conn;
   };
 
-  let conn = tryOpen();
+  let conn: Database.Database | null = null;
   try {
+    conn = tryOpen();
     const check = conn.pragma('quick_check', { simple: true });
     if (check !== 'ok') {
       throw new Error(`SQLite quick_check returned: ${String(check)}`);
     }
+    return conn;
   } catch (err) {
-    console.warn('SQLite cache database malformed — rebuilding fresh local market DB:', err);
+    const reason = err instanceof Error ? err.message : String(err);
+    console.info(`Rebuilding local SQLite market cache (${reason}).`);
     try {
-      conn.close();
+      conn?.close();
     } catch {
       // Ignore close errors
     }
-    for (const suffix of ['', '-wal', '-shm']) {
-      const target = `${DB_PATH}${suffix}`;
-      if (fs.existsSync(target)) fs.unlinkSync(target);
-    }
-    conn = tryOpen();
+    cleanupDbFiles();
+    return tryOpen();
   }
-  return conn;
 }
 
 export const db = openHealthyDatabase();
+
+process.once('exit', () => {
+  try {
+    if (db.open) db.close();
+  } catch {
+    // Ignore close errors during shutdown
+  }
+});
 
 export function initDatabase(): void {
   db.exec(`
